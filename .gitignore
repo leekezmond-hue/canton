@@ -1,0 +1,55 @@
+# ---------- Secrets and local config (this repo is public) ----------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+.claude/settings.local.json
+
+# ---------- Daml / Canton ----------
+.daml/
+*.dar
+canton.log
+log/
+# LocalNet (cn-quickstart) is cloned separately; never commit it here
+cn-quickstart/
+
+# ---------- Python (FastAPI backend) ----------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ---------- Node (React frontend) ----------
+node_modules/
+dist/
+.vite/
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ---------- PostgreSQL / Docker ----------
+pgdata/
+postgres-data/
+*.sql.gz
+docker-compose.override.yml
+
+# ---------- Generated outputs ----------
+# samples/ holds the curated deliverables and IS committed.
+# Ad-hoc exports and batch runs go in exports/ and are not.
+exports/
+*.log
+
+# ---------- Editors and OS ----------
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
