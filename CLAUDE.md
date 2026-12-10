@@ -1,8 +1,8 @@
-# CLAUDE.md — Canton settlement demo
+# CLAUDE.md: Canton settlement demo
 
 Context for Claude Code (and humans) working in this repository. Keep it short and current: update it in the same PR whenever a decision below changes.
 
-Last updated: 10 Dec 2026.
+Last updated: 10 Dec 2026. The timeline and task split follow the team's master plan as of 9 Dec 2026.
 
 ## What this project is
 
@@ -22,13 +22,12 @@ The build must show:
 
 | Role | Person | Owns |
 | --- | --- | --- |
-| Backend 1 | Kezmond | Daml templates, Daml Script tests, setup script |
-| Backend 2 | Tanmay | FastAPI app, ledger client, auth, idempotency |
-| Frontend | Taehun | React + TypeScript dashboard |
-| Data/Integration | Wei Feng | PostgreSQL schema, audit and transaction logging, fee model, CSV export, LocalNet calibration |
-| Research | Dex | Research note (not in this repo); consumes `transaction_log` exports |
+| Backend 1 and 2 | Kezmond and Tanmay | Daml templates and Daml Script tests, party allocation, FastAPI app, ledger client, party mapping and auth, idempotency, error handling |
+| Frontend | Taehun | React + TypeScript dashboard, built on mock JSON first and then wired to the API |
+| Data/Integration | Wei Feng | PostgreSQL schema and models, audit and transaction logging, idempotency schema, fee model and its unit tests, CSV export, seed/reset scripts, integration tests |
+| Research | Dex | Research note (not in this repo); specifies the data the quantitative exhibit needs; consumes `transaction_log` exports |
 
-The Backend 1 / Backend 2 split of work is a proposal and not yet confirmed.
+The team plan gives every backend task to Kezmond and Tanmay together. How they divide that work between them is up to the two of them.
 
 ## Settlement scenario
 
@@ -47,9 +46,9 @@ Starting balances: happy path is BankA 100 BOND and BankB 500 CASH. In the F2 va
 
 | ID | Trigger | Expected result | Code |
 | --- | --- | --- | --- |
-| F1 | BankB rejects | Proposal archived, bonds unlocked; `REJECTED` | — |
+| F1 | BankB rejects | Proposal archived, bonds unlocked; `REJECTED` | None |
 | F2 | BankB has only 400 CASH | `Accept` fails, whole transaction rejected, holdings unchanged; trade stays pending | `E_INSUFFICIENT_FUNDS` |
-| F3 | BankA withdraws before approval | Proposal archived, bonds unlocked; `WITHDRAWN` | — |
+| F3 | BankA withdraws before approval | Proposal archived, bonds unlocked; `WITHDRAWN` | None |
 | F4 | BankA tries to approve as BankB | 403 from backend; Daml controller check would also reject | `E_UNAUTHORIZED` |
 | F5 | Approve request sent twice | Stored result returned, no second settlement | `E_DUPLICATE_REQUEST` |
 | F6 | Reserved bonds used in a second proposal | `ProposeTrade` fails | `E_ASSET_LOCKED` |
@@ -87,16 +86,22 @@ React dashboard --HTTP+bearer token--> FastAPI --JSON Ledger API v2--> Canton sa
 - **On the sandbox the backend can submit as any party,** so backend auth is the real gate. Per-bank Ledger API users are an extension.
 - **Idempotency:** every state-changing request carries an `Idempotency-Key`, and the backend uses it as the Canton `commandId`.
 
-## Daml contract design (sketch, Backend 1 finalises)
+## Daml contract design (sketch, Kezmond and Tanmay finalise)
 
-- `Holding` (signatories: issuer, owner; fields `lockedFor : Optional Text` and `observers : [Party]`)
+The team plan names separate `BondHolding` and `CashHolding` templates. An earlier sketch used one `Holding` template with an `instrument` field.
+
+- `BondHolding` (signatories: BondIssuer, owner; fields `lockedFor : Optional Text` and `observers : [Party]`)
   - `ProposeTrade` (owner): locks the holding for a trade, adds the buyer as observer, creates `TradeProposal`
   - `SettleTransfer` (owner + newOwner): moves `qty` to the new owner and returns any change
   - `Unlock` (owner)
+- `CashHolding` (signatories: CashIssuer, owner)
+  - `SettleTransfer` (owner + newOwner): same as on `BondHolding`
 - `TradeProposal` (signatory: seller; observer: buyer)
   - `Accept` (buyer): checks the cash holding, then calls `SettleTransfer` on both legs and creates `SettlementRecord`. This is the atomic step
   - `Reject` (buyer) and `Withdraw` (seller): unlock the bonds
 - `SettlementRecord` (signatories: seller, buyer)
+
+That is four templates, so four hand-written Pydantic models.
 
 Error codes are raised with `assertMsg` and use the exact strings above (`E_INSUFFICIENT_FUNDS` and so on), so the backend can map them to HTTP responses.
 
@@ -104,7 +109,7 @@ Error codes are raised with `assertMsg` and use the exact strings above (`E_INSU
 
 | Endpoint | Caller | Ledger effect |
 | --- | --- | --- |
-| `POST /api/setup` (dev only; `scenario`: `happy-path` or `insufficient-cash`) | — | Allocates parties, issues holdings, returns demo tokens |
+| `POST /api/setup` (dev only; `scenario`: `happy-path` or `insufficient-cash`) | Dev only | Allocates parties, issues holdings, returns demo tokens |
 | `GET /api/me`, `GET /api/holdings` | Any bank | Read |
 | `POST /api/trades` | Seller | `ProposeTrade` |
 | `GET /api/trades?status=`, `GET /api/trades/{id}` | Parties to the trade | Read |
@@ -161,7 +166,7 @@ backend/app/         main.py, auth.py, ledger_client.py, models.py, audit.py, fe
 backend/tests/       pytest (F1-F6, fee model)
 db/migrations/       SQL schema
 frontend/            React + TypeScript dashboard
-scripts/setup.py     parties and starting balances
+scripts/             seed and reset scripts (parties, starting balances)
 samples/             settlements.json, transaction_log.csv (deliverables)
 docs/                setup guide, I/O spec, diagrams
 docker-compose.yml   PostgreSQL
@@ -193,20 +198,34 @@ These are planned commands. Update this section once the scaffolding exists.
 - **Keep the ledger and the database consistent:** write to PostgreSQL only after the ledger command's result is known, and log rejected commands as well as committed ones.
 - **Branch per feature.** Each PR is reviewed by one other member, and work is tracked in GitHub Issues.
 
+## Timeline (December 2026)
+
+Five phases. Each one ends with a deliverable that the next phase builds on.
+
+| Phase | Dates | Goal | Deliverable at the end of the phase |
+| --- | --- | --- | --- |
+| 1. Foundation | 10 to 14 Dec | Working dev environment and agreed interfaces between workstreams | Daml project compiles and passes a simple contract test; FastAPI server runs locally; frontend shows mocked holdings and trade proposals; PostgreSQL schema ready; API spec agreed |
+| 2. Core development | 15 to 19 Dec | The settlement logic itself | Daml tests show the basic settlement scenario, together with the frontend, for the happy path and F2 (atomicity) |
+| 3. End-to-end integration | 20 to 23 Dec | Connect every component | The whole settlement workflow runs end to end |
+| 4. Security and testing | 24 to 27 Dec | Handle invalid or unauthorised operations correctly | All planned security features in place; every failure case (F1 to F6) handled |
+| 5. Final delivery | 28 to 31 Dec | Finish and submit | 28: integration tests done, critical defects fixed. 29: feature freeze, demo rehearsal, check the setup is reproducible. 30: README, architecture diagrams, research note, logs and screenshots. 31: final check and submission |
+
+Tasks per phase:
+
+| Phase | Kezmond and Tanmay | Taehun | Wei Feng | Dex |
+| --- | --- | --- | --- | --- |
+| 1 | Install dpm, run the sandbox, allocate BankA and BankB parties, basic Daml templates, first Daml Script test, initialise FastAPI | Initialise the React + TypeScript project, design the dashboard, build pages on mock JSON | Set up PostgreSQL, design the audit and transaction-log schema, draft the fee assumptions | Finalise the thesis, find primary sources, specify the data the quantitative exhibit needs |
+| 2 | `BondHolding`, `CashHolding` and `TradeProposal` with `ProposeTrade`, `Accept` and `Reject`; test atomic settlement; FastAPI propose and approve endpoints | Proposal form, pending trades, approve and reject controls, holdings dashboard | PostgreSQL models, transaction logger, idempotency schema, first CSV export | Institutional Canton usage, traffic demand, Canton Coin economics, counterarguments |
+| 3 | Connect FastAPI to the JSON Ledger API, party mapping, submit commands, read ledger outcomes | Replace mock JSON with real API calls; show settlement statuses and updated holdings | Connect backend events to PostgreSQL, verify audit logs, test API responses, repeatable seed/reset scripts | Research draft, quantitative exhibit, evidence ledger |
+| 4 | Authenticated party mapping, duplicate-request protection, error handling and contract authorisation, with tests | Error messages, loading states, settlement history, dashboard presentation | Integration tests, validate transaction logs, fee model unit tests, CSV export | Counter-thesis, conclusions, source verification |
+
+LocalNet fee calibration is not in the timeline. The team plan treats LocalNet as something to try only if time permits, so expect every fee figure to stay uncalibrated (`calibrated = false`).
+
 ## Open decisions (as of 10 Dec 2026)
 
 1. Two issuers (recommended) or one combined issuer.
-2. Who runs LocalNet for fee calibration (needs a machine with about 24 GB of RAM or more).
+2. Whether LocalNet fee calibration happens at all, and who runs it (needs a machine with about 24 GB of RAM or more).
 3. Bearer tokens (recommended for the MVP) or JWT.
 4. Who keeps the Pydantic models in sync with the Daml templates.
-5. Confirm the Backend 1 / Backend 2 split.
-6. Which `transaction_log` columns and runs Dex needs for the research exhibit, and by when.
-
-**MVP by 21 Dec:**
-- happy path on the sandbox
-- F1, F2, F4 and F5
-- the dashboard
-- the audit trail and transaction-log CSV
-- an uncalibrated fee meter
-
-F3, F6 and LocalNet calibration follow by 28 Dec.
+5. How Kezmond and Tanmay divide the backend tasks between them.
+6. Which `transaction_log` columns and runs Dex needs for the research exhibit. Dex's Phase 1 task is to specify this, so it is due by 14 Dec.
