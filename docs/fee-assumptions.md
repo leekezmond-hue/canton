@@ -68,7 +68,7 @@ One completed settlement, PROPOSE (3 recipients) plus APPROVE (4 recipients), at
 
 In the base case, the APPROVE row alone is 20,032 bytes, 1.20192 USD and 17.5427 CC. A rejected or withdrawn trade (PROPOSE plus REJECT or WITHDRAW) costs almost the same as a settled one: 40,048 bytes in the base case.
 
-The team's build plan first gave 40,560 bytes, 2.43 USD and about 16 CC for the same settlement. Two things changed. Its delivery surcharge was 0.4% per recipient instead of 0.04%, which overstated the bytes by about 1%; the plan was corrected on 11 Dec 2026. It also used a CC price of 0.15 USD instead of 0.068514 USD, which more than doubles the CC burned for the same USD fee.
+The team's build plan first gave 40,560 bytes, 2.43 USD and about 16 CC for the same settlement, and was updated to match this page on 11 Dec 2026. Two things changed. Its delivery surcharge was 0.4% per recipient instead of 0.04%, which overstated the bytes by about 1%. It used a CC price of 0.15 USD instead of 0.068514 USD, which more than doubles the CC burned for the same USD fee.
 
 ## What the numbers show, and their limits
 
