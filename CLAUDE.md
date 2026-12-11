@@ -147,15 +147,16 @@ JSON Ledger API v2 endpoints used:
 The sandbox charges nothing, so token demand is **estimated** per ledger transaction and stored in `transaction_log`:
 
 ```
-traffic_bytes = est_message_bytes x (1 + recipients x 0.004)
-fee_usd       = billable_bytes / 1e6 x extra_traffic_price_usd_per_mb   (sample config: 60 USD/MB, free base rate 400,000 bytes per 20 min)
+traffic_bytes = est_message_bytes x (1 + recipients x 0.0004)
+fee_usd       = billable_bytes / 1e6 x traffic_price_usd_per_mb   (60 USD/MB; free base rate 400,000 bytes per 20 min per participant)
 cc_burned     = fee_usd / cc_price_usd
 cc_rewarded   = cc_burned x reward_ratio        (0 for us; only featured apps earn app rewards)
 net_cc        = cc_burned - cc_rewarded
 ```
 
+- `docs/fee-assumptions.md` holds every parameter with its source and date, the recipients per step, and the rules for the free base rate and rejected commands. Rows record its version date in `assumptions_version`.
 - `est_message_bytes` is an assumption (5 / 20 / 50 KB cases) until it is calibrated on LocalNet.
-- Every row records its assumptions (`cc_price_usd`, `reward_ratio`, `calibrated`) and a timestamp.
+- Every row records its inputs (`recipients`, `est_message_bytes`, `traffic_price_usd_per_mb`, `cc_price_usd`, `reward_ratio`, `calibrated`) and a timestamp.
 - Never present an estimate as a measured figure.
 
 ## Repo layout (planned)
@@ -164,11 +165,11 @@ net_cc        = cc_burned - cc_rewarded
 daml/                Daml contracts and Daml Script tests
 backend/app/         main.py, auth.py, ledger_client.py, models.py, audit.py, fee_model.py
 backend/tests/       pytest (F1-F6, fee model)
-db/migrations/       SQL schema
+db/migrations/       SQL schema, applied on the database's first start (see db/README.md)
 frontend/            React + TypeScript dashboard
 scripts/             seed and reset scripts (parties, starting balances)
 samples/             settlements.json, transaction_log.csv (deliverables)
-docs/                setup guide, I/O spec, diagrams
+docs/                setup guide, I/O spec, diagrams, fee assumptions
 docker-compose.yml   PostgreSQL
 ```
 
@@ -178,6 +179,7 @@ docker-compose.yml   PostgreSQL
 dpm install latest && dpm version --active
 cd daml && dpm build && dpm test
 dpm sandbox --json-api-port 7575 --dar .daml/dist/canton-settlement-0.1.0.dar
+cp .env.example .env    # then set POSTGRES_PASSWORD
 docker compose up -d db
 cd backend && python -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
@@ -185,7 +187,7 @@ cd frontend && npm install && npm run dev
 curl -X POST localhost:8000/api/setup -H 'content-type: application/json' -d '{"scenario":"happy-path"}'
 ```
 
-These are planned commands. Update this section once the scaffolding exists.
+The two database commands work now; the rest are planned. Update this section as the scaffolding lands.
 
 ## Rules for working in this repo
 
