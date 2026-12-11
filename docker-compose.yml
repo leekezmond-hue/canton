@@ -1,7 +1,7 @@
 # Local PostgreSQL for the settlement demo.
 # Start with `docker compose up -d db` after copying .env.example to .env.
 # Holdings live on the Canton ledger; this database holds only trades,
-# the audit trail and the transaction log (see CLAUDE.md).
+# the audit trail and the transaction log (see AGENTS.md).
 
 services:
   db:

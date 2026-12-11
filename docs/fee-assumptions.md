@@ -82,7 +82,7 @@ The team's build plan first gave 40,560 bytes, 2.43 USD and about 16 CC for the 
 
 ## Calibration (not scheduled)
 
-LocalNet runs the Global Synchronizer on one machine with metered traffic. To calibrate, read the submitting validator's traffic balance before and after each PROPOSE and APPROVE, replace `est_message_bytes` with the measured figure, write new rows with `calibrated = true`, and check whether F2 and F6 use any traffic. It needs about 16 GB of RAM, and nobody is assigned to it yet (open decision 2 in `CLAUDE.md`).
+LocalNet runs the Global Synchronizer on one machine with metered traffic. To calibrate, read the submitting validator's traffic balance before and after each PROPOSE and APPROVE, replace `est_message_bytes` with the measured figure, write new rows with `calibrated = true`, and check whether F2 and F6 use any traffic. It needs about 16 GB of RAM, and nobody is assigned to it yet (open decision 2 in `AGENTS.md`).
 
 ## Sources
 
