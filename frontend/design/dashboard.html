@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="An interactive design prototype for the Canton settlement dashboard. All data is simulated.">
+  <title>Canton · Dashboard design</title>
+  <style>
+    :root{font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#172f3b;background:#f4f6f8;font-synthesis:none;font-size:14px;line-height:1.5;--ink:#172f3b;--muted:#586c77;--line:#dfe6ea;--green:#146e5b;--navy:#102c3a}
+    *{box-sizing:border-box}body{margin:0}button,input,select,textarea{font:inherit}button,select,summary{cursor:pointer}button{line-height:1.4}button:disabled{cursor:not-allowed;opacity:.5}a{color:inherit}button:focus-visible,a:focus-visible,select:focus-visible,summary:focus-visible,textarea:focus-visible{outline:3px solid #619eec;outline-offset:4px}h1,h2,h3,p{margin:0}h2{font-size:16px;font-weight:650;letter-spacing:-.02em}small,.small{font-size:12px}svg{display:block}button svg{flex:none}[hidden]{display:none!important}.number{font-variant-numeric:tabular-nums}.muted{color:var(--muted)}.mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;overflow-wrap:anywhere}.eyebrow{font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}.skip{position:fixed;left:16px;top:-70px;padding:10px 15px;background:white;z-index:100}.skip:focus{top:12px}.app{display:grid;grid-template-columns:218px minmax(0,1fr);min-height:100vh}
+    .sidebar{background:var(--navy);color:#edf5f6;padding:32px 20px 24px;display:flex;flex-direction:column;position:sticky;top:0;height:100vh}.brand{display:flex;gap:11px;align-items:center;text-decoration:none;margin:0 8px}.brand-symbol{display:grid;place-items:center;width:34px;height:36px;border:1px solid #6d929e;border-radius:8px;font-size:24px;font-weight:500;line-height:1}.brand-name{font-size:23px;letter-spacing:-.06em;font-weight:650}.brand-caption{color:#a8bec7;font-size:12px;letter-spacing:.02em}.nav-caption{margin:48px 12px 14px;color:#9bb2be}.nav-list{display:grid;gap:6px}.nav-list a{display:flex;gap:12px;align-items:center;padding:12px 14px;text-decoration:none;border-radius:7px;color:#bed0d8;font-size:13px}.nav-list a:hover{background:#23414e;color:white}.nav-list a.active{background:#294653;color:white}.nav-list svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.6}.sidebar-bottom{margin-top:auto;padding:28px 12px 0}.project-caption{color:#a8bec7;font-size:12px;margin-top:4px}.sidebar-rule{height:1px;background:#34505d;margin:21px 0}.demo-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:#93c9ba;margin-right:8px}.sidebar-bottom .small{color:#c3d5db}
+    .workspace{min-width:0}.topbar{height:74px;background:#fff;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;padding:0 34px;gap:16px}.breadcrumbs{display:flex;align-items:center;gap:12px;color:#607581;font-size:12px}.breadcrumbs span:last-child{color:var(--ink);font-weight:600}.topbar-right{display:flex;gap:16px;align-items:center}.topbar-label{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:7px}.topbar-label::before{content:"";width:6px;height:6px;background:#6d8390;border-radius:50%}.avatar{display:grid;place-items:center;height:32px;width:32px;border-radius:50%;background:#eaf0f3;color:#36515d;font-size:12px;font-weight:700}.content{padding:30px 34px 20px;max-width:1460px;margin:auto}.page-heading{display:flex;justify-content:space-between;gap:20px;align-items:center}.page-heading h1{font-size:29px;letter-spacing:-.045em;font-weight:650;line-height:1.2}.page-heading p{font-size:12px;color:var(--muted);margin-top:8px}.bank-picker{flex:none}.picker-label{display:block;font-size:12px;color:var(--muted);margin-bottom:7px}.segments{display:flex;background:#e9eef1;padding:4px;border-radius:8px;gap:3px}.segments button{padding:8px 13px;border:0;border-radius:5px;background:transparent;color:#526772;font-size:12px;font-weight:600;white-space:nowrap}.segments button[aria-pressed=true]{background:#fff;color:var(--ink);box-shadow:0 1px 3px #203e4215}.segments button span{font-weight:400;color:#607580;margin-left:4px}.preview-bar{display:flex;justify-content:space-between;align-items:center;gap:14px;border:1px dashed #cbd7df;background:#edf2f5;border-radius:7px;padding:10px 13px;margin:24px 0}.preview-intro{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;color:#536974}.preview-intro strong{color:#334e5e;font-size:11px;text-transform:uppercase;letter-spacing:.09em}.preview-control{display:flex;align-items:center;gap:10px;flex:none;font-size:12px}.preview-control label{color:#586c77}.preview-control select{background:white;border:1px solid #cad7df;border-radius:5px;padding:6px 28px 6px 9px;color:var(--ink);font-size:12px;min-width:158px}.section-label{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}.section-label h2{font-size:13px;font-weight:600}.section-label p{font-size:12px;color:var(--muted)}.holdings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:24px}.holding-card{border:1px solid var(--line);border-radius:10px;background:#fff;padding:19px 22px;display:flex;justify-content:space-between;gap:10px}.asset-heading{display:flex;gap:8px;align-items:center;font-size:12px;font-weight:600;color:#546b77}.asset-symbol{display:grid;place-items:center;width:24px;height:24px;border-radius:6px;background:#eaf0f8;color:#426585;font-size:12px;font-weight:650}.asset-symbol.cash{color:#276e5e;background:#e9f3ef}.holding-value{font-size:32px;font-weight:600;letter-spacing:-.04em;margin:8px 0 2px;line-height:1.3}.holding-bottom{display:flex;gap:9px;align-items:center;flex-wrap:wrap;font-size:12px;color:#607580}.reserved{background:#fff3d9;color:#805b12;padding:2px 6px;border-radius:4px}.issuer{font-size:12px;color:#70838d;text-align:right;align-self:flex-end}.issuer span{display:block;color:#455f6c;margin-top:2px;font-size:12px}
+    .dashboard-grid{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(275px,1fr);gap:20px;align-items:start}.main-column,.rail{display:grid;gap:20px;min-width:0}.panel{background:#fff;border:1px solid var(--line);border-radius:10px;overflow:hidden;scroll-margin-top:20px}.panel-inner{padding:22px}.panel-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}.panel-heading .mono{color:#71848d;margin-top:5px}.badge{font-size:12px;font-weight:600;display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:5px;white-space:nowrap;line-height:1.3}.badge::before{content:"";height:5px;width:5px;border-radius:50%;background:currentColor}.badge.pending{background:#fff3da;color:#865e15}.badge.settled{background:#e5f3eb;color:#1d7350}.badge.rejected{background:#fae9e9;color:#a13e43}.badge.withdrawn{background:#edf0f4;color:#576b79}.exchange{display:grid;grid-template-columns:minmax(0,1fr) 34px minmax(0,1fr);align-items:center;margin:23px 0 19px}.party{padding:15px;background:#f7f9fb;border:1px solid #e7edf1;border-radius:7px;min-width:0}.party-top{display:flex;align-items:center;justify-content:space-between;gap:4px}.party-role{font-size:11px;letter-spacing:.09em;color:#697f8c;text-transform:uppercase;font-weight:600}.you{font-size:10px;font-weight:600;letter-spacing:.05em;background:#dcebe6;color:#286956;border-radius:3px;padding:2px 5px}.party-name{font-size:15px;font-weight:600;margin:7px 0 13px}.leg{font-size:21px;font-weight:600;line-height:1.2;letter-spacing:-.03em}.instrument{display:block;font-size:11px;color:#607681;letter-spacing:.04em;font-weight:500;margin-top:5px}.exchange-symbol{display:grid;place-items:center;color:#758994}.exchange-symbol svg{width:20px;height:26px;stroke:currentColor;fill:none;stroke-width:1.5}.trade-facts{display:grid;grid-template-columns:1fr 1fr;gap:12px;border-top:1px solid #e9eef1;padding-top:17px}.trade-facts dt{font-size:12px;color:#71848e;margin-bottom:5px}.trade-facts dd{font-size:12px;margin:0;font-weight:550}.atomic-note{display:flex;align-items:center;gap:7px;color:#3f7164;font-size:12px;margin-top:17px}.atomic-note svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.6}.error{background:#fff1ee;border:1px solid #f1cfc7;padding:12px 14px;border-radius:6px;margin-top:16px;color:#9b4433;font-size:12px;line-height:1.6}.error strong{display:block;font-weight:650;margin-bottom:3px}.action-footer{padding:17px 22px;background:#fbfcfd;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px}.action-hint{font-size:12px;color:#637986;max-width:190px}.actions{display:flex;gap:8px;flex-shrink:0}.btn{border:1px solid #d3dfe5;border-radius:6px;padding:9px 13px;background:#fff;color:#355260;font-size:12px;font-weight:600;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:7px}.btn:hover{background:#f0f5f5}.btn.primary{border-color:#146e5b;background:#146e5b;color:#fff}.btn.primary:hover{background:#0d594a}.btn.danger{color:#9a4146;border-color:#e7cfd2}.btn.danger:hover{background:#fff1f1}.terminal-note{font-size:12px;color:#4e7167;display:flex;align-items:center;gap:8px}.terminal-note svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.8}
+    .lifecycle{list-style:none;margin:21px 0 0;padding:0}.lifecycle li{position:relative;padding:0 0 20px 30px;font-size:12px}.lifecycle li::before{content:"";position:absolute;left:7px;top:15px;bottom:0;width:1px;background:#e0e8ec}.lifecycle li:last-child{padding-bottom:0}.lifecycle li:last-child::before{display:none}.step-dot{position:absolute;left:0;top:1px;display:grid;place-items:center;width:15px;height:15px;border-radius:50%;background:#f1f4f6;border:1px solid #cbd8df;color:#7c929f;font-size:10px}.step-dot.done{background:#e2f0e9;border-color:#a3cdbb;color:#287c5d}.step-dot.active{background:#fff4db;border-color:#dcbf76;color:#906b1d}.step-title{font-size:12px;font-weight:600}.step-detail{font-size:12px;color:#758791;margin-top:3px;line-height:1.5}.fee-heading{display:flex;justify-content:space-between;gap:10px;align-items:center}.estimate-tag{color:#8b6a25;background:#fbf3df;font-size:10px;letter-spacing:.04em;padding:3px 6px;border-radius:4px;text-transform:uppercase;font-weight:600}.fee-intro{font-size:12px;line-height:1.6;color:#6d828d;margin-top:9px}.fee-value{margin-top:16px;display:flex;align-items:baseline;gap:6px}.fee-value strong{font-size:30px;letter-spacing:-.05em;font-weight:600;line-height:1.2}.fee-value span{font-size:12px;color:#70838e}.fee-list{margin:17px 0 0;display:grid;gap:9px}.fee-list div{display:flex;justify-content:space-between;gap:10px;font-size:12px}.fee-list dt{color:#637b88}.fee-list dd{margin:0;color:#365565;font-variant-numeric:tabular-nums}.fee-list .net{border-top:1px solid #e4ebe8;padding-top:10px;font-weight:650}.fee-list .net dt,.fee-list .net dd{color:#246655}.assumptions{border-top:1px solid #edf1f3;margin-top:17px;padding-top:12px;color:#667e8b;font-size:12px}.assumptions summary{color:#486776;font-weight:500}.assumptions p{margin-top:9px;line-height:1.7}.activity-heading{padding:19px 22px 15px;display:flex;justify-content:space-between;gap:10px;align-items:center}.activity-heading span{font-size:11px;color:#758a95}.table-wrap{overflow:auto}table{border-collapse:collapse;width:100%;text-align:left;white-space:nowrap}th{font-size:11px;font-weight:500;color:#708792;background:#f8fafb;padding:10px 22px;border-top:1px solid #e8edf1;border-bottom:1px solid #e8edf1}td{font-size:12px;padding:13px 22px;border-bottom:1px solid #edf1f4}tr:last-child td{border-bottom:0}.event-name{font-weight:550;color:#365362}.result{font-size:11px;color:#4c7468;background:#edf6f1;padding:3px 6px;border-radius:3px}.result.fail{background:#fbeee9;color:#a05a39}.result.neutral{color:#657f8d;background:#eff3f5}.footer{display:flex;justify-content:space-between;gap:16px;font-size:11px;color:#738894;padding:23px 0 0}.mobile-brand{display:none}
+    dialog{border:1px solid #d3dee3;border-radius:12px;padding:0;width:min(440px,calc(100% - 32px));color:var(--ink);box-shadow:0 24px 100px #102c3a35}dialog::backdrop{background:#102c3a80;backdrop-filter:blur(3px)}.dialog-body{padding:26px}.dialog-body h2{font-size:22px;letter-spacing:-.04em}.dialog-body p{font-size:12px;color:var(--muted);margin-top:12px;line-height:1.7}.dialog-trade{background:#f4f7f8;border:1px solid #e1e9ed;padding:14px;border-radius:6px;margin:18px 0;font-size:12px;line-height:1.8}.reason-label{display:block;font-size:12px;margin-top:15px;margin-bottom:6px}textarea{width:100%;padding:9px;border:1px solid #cbd8df;border-radius:6px;resize:vertical;min-height:70px;font-size:12px}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:22px}.dialog-disclaimer{font-size:12px!important;color:#6b7f8b!important}
+    @media(min-width:1500px){.content{padding-top:38px}.dashboard-grid{grid-template-columns:minmax(0,2fr) minmax(300px,1fr)}.holding-card{padding-top:22px;padding-bottom:22px}}
+    @media(max-width:1150px){.app{grid-template-columns:180px minmax(0,1fr)}.sidebar{padding-inline:14px}.content{padding:24px}.topbar{padding-inline:24px}.dashboard-grid{grid-template-columns:minmax(0,1.6fr) minmax(250px,1fr);gap:16px}.panel-inner{padding:18px}.action-footer{padding:15px 18px;flex-wrap:wrap}.action-hint{max-width:none}.actions{margin-left:auto}.party{padding:12px}.party-name{font-size:14px}.page-heading h1{font-size:26px}.segments button{padding-inline:10px}th,td{padding-left:16px;padding-right:16px}}
+    @media(max-width:920px){.app{grid-template-columns:1fr}.sidebar{display:none}.mobile-brand{display:block;font-size:18px;color:#254a5c;font-weight:650;letter-spacing:-.05em}.topbar{height:62px}.breadcrumbs{display:none}.topbar-label{font-size:12px}.content{max-width:900px}.page-heading h1{font-size:28px}.dashboard-grid{grid-template-columns:minmax(0,1.6fr) minmax(245px,1fr)}}
+    @media(max-width:680px){.content{padding:22px 16px}.topbar{padding-inline:16px}.page-heading{align-items:flex-start;flex-direction:column;gap:17px}.page-heading h1{font-size:28px}.bank-picker{width:100%}.picker-label{font-size:12px}.segments{width:100%}.segments button{flex:1}.preview-bar{align-items:flex-start;flex-direction:column;margin:18px 0}.preview-intro{font-size:12px}.preview-control{width:100%;justify-content:space-between}.preview-control select{min-width:170px}.holding-card{padding:15px}.holdings{gap:10px;margin-bottom:18px}.issuer{display:none}.holding-value{font-size:28px}.asset-heading{font-size:12px}.asset-symbol{width:20px;height:20px;font-size:12px}.holding-bottom{font-size:12px;gap:5px}.section-label p{font-size:11px}.dashboard-grid{grid-template-columns:1fr;gap:16px}.main-column,.rail{gap:16px}.panel-inner{padding:19px}.panel-heading h2{font-size:16px}.action-footer{gap:14px}.action-hint{width:100%}.actions{width:100%;margin-left:0}.actions .btn{flex:1;padding:11px}.activity-heading{padding-inline:18px}.activity-heading span{font-size:10px}.rail{grid-template-columns:1fr}.footer{flex-direction:column;gap:4px;padding-top:18px}.exchange{grid-template-columns:minmax(0,1fr) 26px minmax(0,1fr)}.party{padding:13px}.party-name{font-size:15px}.leg{font-size:22px}}
+    @media(prefers-reduced-motion:no-preference){button,a{transition:background .15s,color .15s}html{scroll-behavior:smooth}}
+    @media print{.sidebar,.topbar,.preview-bar,.actions,.bank-picker,.footer{display:none}.app,.dashboard-grid{display:block}.content{padding:0}.panel,.holding-card{break-inside:avoid}.panel{margin-bottom:16px}.holdings{margin-top:20px}.rail{grid-template-columns:1fr 1fr}body{background:white}}
+  </style>
+</head>
+<body>
+  <a class="skip" href="#overview">Skip to dashboard</a>
+  <div class="app">
+    <aside class="sidebar" aria-label="Workspace navigation">
+      <a class="brand" href="#overview" aria-label="Canton settlement overview"><span class="brand-symbol" aria-hidden="true">C</span><span><span class="brand-name">canton</span><span class="brand-caption" style="display:block">SETTLEMENT WORKSPACE</span></span></a>
+      <p class="nav-caption eyebrow">Workspace</p>
+      <nav class="nav-list">
+        <a href="#overview" class="active" aria-current="location"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1"/><rect x="12" y="2" width="6" height="6" rx="1"/><rect x="2" y="12" width="6" height="6" rx="1"/><rect x="12" y="12" width="6" height="6" rx="1"/></svg>Overview</a>
+        <a href="#trade"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14m-4-4 4 4-4 4M17 14H3m4-4-4 4 4 4"/></svg>Trade proposal</a>
+        <a href="#activity"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3h10v15H5zM8 7h4M8 11h4M8 15h2"/></svg>Activity</a>
+        <a href="#fees"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 17V3m0 14h15M7 14v-4m4 4V5m4 9V8"/></svg>Fee estimate</a>
+      </nav>
+      <div class="sidebar-bottom"><p class="small">NUS FinTech Society</p><p class="project-caption">Canton team project</p><div class="sidebar-rule"></div><p class="small"><span class="demo-dot" aria-hidden="true"></span>Simulated assets only</p></div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar"><div class="breadcrumbs"><span>WORKSPACE</span><span aria-hidden="true">/</span><span>Settlement demo</span></div><span class="mobile-brand">canton</span><div class="topbar-right"><span class="topbar-label">Design preview</span><span class="avatar" id="avatar" aria-hidden="true">B</span></div></header>
+      <main class="content" id="overview">
+        <div class="page-heading"><div><h1>Settlement overview</h1><p>Review your holdings and the next step in your trade.</p></div><div class="bank-picker"><span class="picker-label" id="bank-label">Viewing as</span><div class="segments" role="group" aria-labelledby="bank-label"><button type="button" data-bank="A" aria-pressed="false">Bank A <span>Seller</span></button><button type="button" data-bank="B" aria-pressed="true">Bank B <span>Buyer</span></button></div></div></div>
+        <div class="preview-bar"><div class="preview-intro"><strong>Design prototype</strong><span>Sample data. No live transactions.</span></div><div class="preview-control"><label for="preview-state">Preview state</label><select id="preview-state"><option value="pending">Pending approval</option><option value="settled">Settled</option><option value="rejected">Rejected</option><option value="insufficient">Insufficient cash</option><option value="withdrawn">Withdrawn</option></select></div></div>
+        <section aria-labelledby="holdings-title"><div class="section-label"><h2 id="holdings-title">Your holdings <span class="muted" id="holdings-bank">/ Bank B</span></h2><p>Selected bank’s sample balances</p></div><div class="holdings">
+          <article class="holding-card"><div><h3 class="asset-heading"><span class="asset-symbol" aria-hidden="true">B</span>MOCK-BOND</h3><p class="holding-value number" id="bond-total">0</p><div class="holding-bottom"><span id="bond-available">0 available</span><span class="reserved" id="bond-reserved" hidden>100 reserved</span></div></div><p class="issuer">Issued by<span>BondIssuer</span></p></article>
+          <article class="holding-card"><div><h3 class="asset-heading"><span class="asset-symbol cash" aria-hidden="true">C</span>MOCK-CASH</h3><p class="holding-value number" id="cash-total">500</p><div class="holding-bottom"><span id="cash-available">500 available</span></div></div><p class="issuer">Issued by<span>CashIssuer</span></p></article>
+        </div></section>
+        <div class="dashboard-grid">
+          <div class="main-column">
+            <section class="panel" id="trade" aria-labelledby="trade-title"><div class="panel-inner"><div class="panel-heading"><div><h2 id="trade-title">Trade proposal</h2><p class="mono">TRADE-2026-12-001</p></div><span class="badge pending" id="trade-status">Pending approval</span></div>
+              <div class="exchange"><div class="party"><div class="party-top"><span class="party-role">Seller · delivers</span><span class="you" id="seller-you" hidden>YOU</span></div><p class="party-name">Bank A</p><p class="leg number">100<span class="instrument">MOCK-BOND</span></p></div><div class="exchange-symbol"><svg viewBox="0 0 24 28" aria-label="Bonds exchanged for cash" role="img"><path d="M4 9h15m-4-4 4 4-4 4M20 19H5m4-4-4 4 4 4"/></svg></div><div class="party"><div class="party-top"><span class="party-role">Buyer · delivers</span><span class="you" id="buyer-you">YOU</span></div><p class="party-name">Bank B</p><p class="leg number">500<span class="instrument">MOCK-CASH</span></p></div></div>
+              <dl class="trade-facts"><div><dt>Price per bond</dt><dd>5 MOCK-CASH</dd></div><div><dt>Trade participants</dt><dd>Bank A &amp; Bank B</dd></div></dl>
+              <p class="atomic-note"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 2 15 4v5c0 3-4 6-6 7-2-1-6-4-6-7V4zM6 8.5l2 2 4-4"/></svg>Bonds and cash settle together, or neither moves.</p>
+              <div class="error" id="approval-error" role="alert" hidden><strong>Approval failed · Insufficient cash</strong>Bank B has 400 MOCK-CASH; this trade needs 500. No assets moved. The trade remains pending.</div>
+            </div><div class="action-footer"><p class="action-hint" id="action-hint">Review the proposal before approving.</p><div class="actions" id="trade-actions"><button type="button" class="btn" id="reject-button">Reject trade</button><button type="button" class="btn primary" id="approve-button">Approve trade <span aria-hidden="true">↗</span></button><button type="button" class="btn" id="withdraw-button" hidden>Withdraw proposal</button></div><p class="terminal-note" id="terminal-note" hidden></p></div></section>
+            <section class="panel" id="activity" aria-labelledby="activity-title"><div class="activity-heading"><h2 id="activity-title">Trade activity</h2><span>Sample times · 13 Dec 2026 UTC</span></div><div class="table-wrap" tabindex="0" role="region" aria-label="Trade activity table"><table><caption class="sr-only">Sample audit events for the displayed trade</caption><thead><tr><th scope="col">Event</th><th scope="col">Actor</th><th scope="col">Time</th><th scope="col">Result</th></tr></thead><tbody id="audit-rows"><tr><td class="event-name">Trade proposed</td><td>Bank A</td><td class="number">09:00:00</td><td><span class="result">Recorded</span></td></tr><tr><td class="event-name">Proposal viewed</td><td>Bank B</td><td class="number">09:01:00</td><td><span class="result neutral">Read</span></td></tr></tbody></table></div></section>
+          </div>
+          <div class="rail">
+            <section class="panel" aria-labelledby="journey-title"><div class="panel-inner"><h2 id="journey-title">Settlement progress</h2><ol class="lifecycle"><li><span class="step-dot done" aria-hidden="true">✓</span><p class="step-title">Proposal created</p><p class="step-detail">Bank A reserved 100 bonds.</p></li><li><span class="step-dot active" id="review-dot" aria-hidden="true">2</span><p class="step-title" id="review-title">Awaiting Bank B</p><p class="step-detail" id="review-detail">Review, then approve or reject.</p></li><li><span class="step-dot" id="settlement-dot" aria-hidden="true">3</span><p class="step-title" id="settlement-title">Atomic settlement</p><p class="step-detail" id="settlement-detail">Both assets transfer on approval.</p></li></ol></div></section>
+            <section class="panel" id="fees" aria-labelledby="fees-title"><div class="panel-inner"><div class="fee-heading"><h2 id="fees-title">Network fee estimate</h2><span class="estimate-tag">Uncalibrated</span></div><p class="fee-intro">Illustrative estimate for a completed trade with two ledger transactions.</p><p class="fee-value number"><strong>$2.40</strong><span>USD / completed trade</span></p><dl class="fee-list"><div><dt>Estimated CC burned</dt><dd>35.08 CC</dd></div><div><dt>Estimated app rewards</dt><dd>0.00 CC</dd></div><div class="net"><dt>Net CC demand</dt><dd>35.08 CC</dd></div></dl><details class="assumptions"><summary>View assumptions</summary><p>Team-plan example, dated 11 Dec 2026: 20 KB per transaction, CC price $0.068514, zero app rewards, and the free traffic allowance already used. These figures are estimates, not measured fees. The local sandbox charges no fees.</p></details></div></section>
+          </div>
+        </div>
+        <footer class="footer"><span>Sample data for design review. All assets are simulated.</span><span>NUS FinTech Society · Canton project</span></footer>
+      </main>
+    </div>
+  </div>
+  <p class="sr-only" id="announcement" aria-live="polite" aria-atomic="true"></p>
+  <dialog id="action-dialog" aria-labelledby="dialog-title" aria-describedby="dialog-description"><form id="action-form" class="dialog-body"><p class="eyebrow muted" style="margin-bottom:9px">Design preview</p><h2 id="dialog-title">Preview approval</h2><p id="dialog-description">Review the simulated exchange.</p><div class="dialog-trade"><strong>Bank A → Bank B</strong> · 100 MOCK-BOND<br><strong>Bank B → Bank A</strong> · 500 MOCK-CASH</div><div id="reason-field" hidden><label class="reason-label" for="reject-reason">Reason for rejection</label><textarea id="reject-reason" maxlength="160">Trade terms not accepted</textarea></div><p class="dialog-disclaimer">This changes sample data in the prototype. No transaction is submitted.</p><div class="dialog-actions"><button type="button" class="btn" id="cancel-action">Cancel</button><button type="submit" class="btn primary" id="confirm-action">Preview approval</button></div></form></dialog>
+  <script>
+    'use strict';
+    const byId = (id) => document.getElementById(id);
+    const stateSelect = byId('preview-state');
+    const dialog = byId('action-dialog');
+    let bank = 'B';
+    let state = 'pending';
+    let buyerCash = 500;
+    let action = null;
+    let rejectionReason = 'Trade terms not accepted';
+    const stateLabels = { pending: 'Pending approval', settled: 'Settled', rejected: 'Rejected', insufficient: 'Pending approval', withdrawn: 'Withdrawn' };
+
+    function setText(id, value) { byId(id).textContent = value; }
+    function addEvent(event, actor, time, result, kind = '') {
+      const row = document.createElement('tr');
+      [event, actor, time].forEach((value, index) => {
+        const cell = document.createElement('td');
+        cell.textContent = value;
+        cell.className = index === 0 ? 'event-name' : index === 2 ? 'number' : '';
+        row.appendChild(cell);
+      });
+      const cell = document.createElement('td');
+      const badge = document.createElement('span');
+      badge.className = 'result ' + kind;
+      badge.textContent = result;
+      cell.appendChild(badge);
+      row.appendChild(cell);
+      byId('audit-rows').appendChild(row);
+    }
+
+    function render() {
+      const pending = state === 'pending' || state === 'insufficient';
+      const settled = state === 'settled';
+      const bonds = bank === 'A' ? (settled ? 0 : 100) : (settled ? 100 : 0);
+      const cash = bank === 'A' ? (settled ? 500 : 0) : (settled ? buyerCash - 500 : buyerCash);
+      const reserved = bank === 'A' && pending ? 100 : 0;
+      stateSelect.value = state;
+      document.querySelectorAll('[data-bank]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.bank === bank)));
+      setText('avatar', bank);
+      setText('holdings-bank', '/ Bank ' + bank);
+      setText('bond-total', String(bonds));
+      setText('bond-available', (bonds - reserved) + ' available');
+      byId('bond-reserved').hidden = reserved === 0;
+      setText('cash-total', String(cash));
+      setText('cash-available', cash + ' available');
+      byId('seller-you').hidden = bank !== 'A';
+      byId('buyer-you').hidden = bank !== 'B';
+      setText('trade-status', stateLabels[state]);
+      byId('trade-status').className = 'badge ' + (pending ? 'pending' : state);
+      byId('approval-error').hidden = state !== 'insufficient';
+      byId('trade-actions').hidden = !pending;
+      byId('reject-button').hidden = bank !== 'B';
+      byId('approve-button').hidden = bank !== 'B';
+      byId('withdraw-button').hidden = bank !== 'A';
+      byId('action-hint').hidden = !pending;
+      setText('action-hint', bank === 'A' ? 'Waiting for Bank B to review this proposal.' : 'Review the proposal before approving.');
+      byId('terminal-note').hidden = pending;
+      setText('terminal-note', settled ? 'Settlement complete. Your holdings are updated.' : state === 'rejected' ? 'Proposal rejected. Bank A’s bonds are available again.' : 'Proposal withdrawn. Bank A’s bonds are available again.');
+
+      const review = state === 'settled' ? ['Approved by Bank B', 'Both parties authorised the exchange.'] : state === 'rejected' ? ['Rejected by Bank B', rejectionReason] : state === 'withdrawn' ? ['Withdrawn by Bank A', 'The seller cancelled the proposal.'] : state === 'insufficient' ? ['Approval attempt failed', 'Insufficient cash. Proposal still pending.'] : ['Awaiting Bank B', 'Review, then approve or reject.'];
+      setText('review-title', review[0]);
+      setText('review-detail', review[1]);
+      byId('review-dot').className = 'step-dot ' + (pending ? 'active' : 'done');
+      setText('review-dot', pending ? '2' : '✓');
+      setText('settlement-title', settled ? 'Settlement confirmed' : pending ? 'Atomic settlement' : 'Bonds released');
+      setText('settlement-detail', settled ? 'Bonds and cash transferred together.' : pending ? 'Both assets transfer on valid approval.' : 'No bond-for-cash exchange took place.');
+      byId('settlement-dot').className = 'step-dot' + (pending ? '' : ' done');
+      setText('settlement-dot', pending ? '3' : '✓');
+
+      byId('audit-rows').replaceChildren();
+      addEvent('Trade proposed', 'Bank A', '09:00:00', 'Recorded');
+      addEvent('Proposal viewed', 'Bank B', '09:01:00', 'Read', 'neutral');
+      if (settled) addEvent('Settlement approved', 'Bank B', '09:02:00', 'Settled');
+      if (state === 'insufficient') addEvent('Approval attempted', 'Bank B', '09:02:00', 'Insufficient funds', 'fail');
+      if (state === 'rejected') addEvent('Proposal rejected', 'Bank B', '09:02:00', 'Rejected', 'neutral');
+      if (state === 'withdrawn') addEvent('Proposal withdrawn', 'Bank A', '09:02:00', 'Withdrawn', 'neutral');
+      setText('announcement', 'Viewing Bank ' + bank + '. ' + (state === 'insufficient' ? 'Approval failed. Trade still pending.' : stateLabels[state]) + ' Sample balances: ' + bonds + ' bonds and ' + cash + ' cash.');
+    }
+
+    function openAction(nextAction) {
+      if (!(state === 'pending' || state === 'insufficient')) return;
+      if ((nextAction === 'withdraw' && bank !== 'A') || (nextAction !== 'withdraw' && bank !== 'B')) return;
+      action = nextAction;
+      const title = nextAction === 'approve' ? 'Preview approval' : nextAction === 'reject' ? 'Preview rejection' : 'Preview withdrawal';
+      setText('dialog-title', title);
+      setText('confirm-action', title);
+      setText('dialog-description', nextAction === 'approve' ? 'Bank B will attempt to exchange 500 MOCK-CASH for 100 MOCK-BOND.' : nextAction === 'reject' ? 'Bank B declines the proposal. Bank A’s reserved bonds will be released.' : 'Bank A cancels the pending proposal and releases its reserved bonds.');
+      byId('reason-field').hidden = nextAction !== 'reject';
+      dialog.showModal();
+    }
+
+    document.querySelectorAll('[data-bank]').forEach(button => button.addEventListener('click', () => { bank = button.dataset.bank; render(); }));
+    stateSelect.addEventListener('change', () => { state = stateSelect.value; buyerCash = state === 'insufficient' ? 400 : 500; rejectionReason = 'Trade terms not accepted'; render(); });
+    byId('approve-button').addEventListener('click', () => openAction('approve'));
+    byId('reject-button').addEventListener('click', () => openAction('reject'));
+    byId('withdraw-button').addEventListener('click', () => openAction('withdraw'));
+    byId('cancel-action').addEventListener('click', () => dialog.close());
+    byId('action-form').addEventListener('submit', event => {
+      event.preventDefault();
+      if (action === 'approve') state = buyerCash < 500 ? 'insufficient' : 'settled';
+      if (action === 'reject') { state = 'rejected'; rejectionReason = byId('reject-reason').value.trim() || 'Trade terms not accepted'; }
+      if (action === 'withdraw') state = 'withdrawn';
+      dialog.close();
+      render();
+      stateSelect.focus();
+    });
+    document.querySelectorAll('.nav-list a').forEach(link => link.addEventListener('click', () => {
+      document.querySelectorAll('.nav-list a').forEach(item => { item.classList.remove('active'); item.removeAttribute('aria-current'); });
+      link.classList.add('active');
+      link.setAttribute('aria-current', 'location');
+    }));
+    render();
+  </script>
+</body>
+</html>
