@@ -1,0 +1,167 @@
+module CantonSettlement where
+
+-- A BondHolding is an issuer-authorised holding of one bond instrument.
+-- The issuer is the signatory and the owner is an observer.  This is the
+-- standard Daml asset pattern: the issuer authorizes asset creation, while the
+-- owner controls the asset's choices without having to co-sign receipt of a
+-- replacement holding.
+template BondHolding
+  with
+    issuer : Party
+    owner : Party
+    instrument : Text
+    quantity : Decimal
+    lockedFor : Optional Text
+    observers : [Party]
+  where
+    signatory issuer
+    observer owner, observers
+
+    ensure quantity > 0.0
+
+    -- Lock this holding and create the buyer-visible proposal.  The original
+    -- holding is consumed, so it cannot also be used in another proposal.
+    choice ProposeTrade : ContractId TradeProposal
+      with
+        buyer : Party
+        cashIssuer : Party
+        cashInstrument : Text
+        cashAmount : Decimal
+        tradeId : Text
+      controller owner
+      do
+        assertMsg "E_ASSET_LOCKED" (lockedFor == None)
+        assertMsg "E_WRONG_ASSET" (instrument == "MOCK-BOND")
+        assertMsg "E_UNAUTHORIZED" (buyer /= owner)
+        assertMsg "E_INSUFFICIENT_FUNDS" (cashAmount > 0.0)
+
+        lockedCid <- create this with
+          lockedFor = Some tradeId
+          observers = buyer :: observers
+
+        create TradeProposal with
+          tradeId = tradeId
+          seller = owner
+          buyer = buyer
+          bondHolding = lockedCid
+          bondInstrument = instrument
+          bondQuantity = quantity
+          cashIssuer = cashIssuer
+          cashInstrument = cashInstrument
+          cashAmount = cashAmount
+
+    -- Only the owner can unlock the exact holding reserved for this proposal.
+    choice Unlock : ContractId BondHolding
+      with
+        tradeId : Text
+      controller owner
+      do
+        assertMsg "E_ASSET_LOCKED" (lockedFor == Some tradeId)
+        create this with
+          lockedFor = None
+          observers = []
+
+    -- This choice is used inside TradeProposal.Accept.  It is consuming, so
+    -- the locked bond becomes exactly one new holding owned by the buyer.
+    choice SettleBondTransfer : ContractId BondHolding
+      with
+        tradeId : Text
+        newOwner : Party
+      controller owner
+      do
+        assertMsg "E_ASSET_LOCKED" (lockedFor == Some tradeId)
+        create this with
+          owner = newOwner
+          lockedFor = None
+          observers = []
+
+
+template CashHolding
+  with
+    issuer : Party
+    owner : Party
+    instrument : Text
+    quantity : Decimal
+  where
+    signatory issuer
+    observer owner
+
+    ensure quantity > 0.0
+
+    -- Consume the source cash holding and create the paid amount for the
+    -- seller plus an optional remainder for the original owner.
+    choice SettleCashTransfer : (ContractId CashHolding, Optional (ContractId CashHolding))
+      with
+        amount : Decimal
+        newOwner : Party
+      controller owner
+      do
+        assertMsg "E_WRONG_ASSET" (instrument == "MOCK-CASH")
+        assertMsg "E_INSUFFICIENT_FUNDS" (amount > 0.0 && amount <= quantity)
+
+        paidCid <- create this with
+          owner = newOwner
+          quantity = amount
+
+        remainderCid <- if amount < quantity
+          then do
+            cid <- create this with
+              quantity = quantity - amount
+            return (Some cid)
+          else return None
+
+        return (paidCid, remainderCid)
+
+
+-- The seller signs the proposal and the buyer is an observer.  Acceptance is
+-- controlled by the buyer, while the nested asset choices retain their own
+-- owner authorization requirements.
+template TradeProposal
+  with
+    tradeId : Text
+    seller : Party
+    buyer : Party
+    bondHolding : ContractId BondHolding
+    bondInstrument : Text
+    bondQuantity : Decimal
+    cashIssuer : Party
+    cashInstrument : Text
+    cashAmount : Decimal
+  where
+    signatory seller
+    observer buyer
+
+    ensure seller /= buyer && bondQuantity > 0.0 && cashAmount > 0.0
+
+    -- Both consuming exercises happen in this one transaction.  If the cash
+    -- transfer fails (for example because BankB has only 400), the whole
+    -- transaction is rolled back and the proposal remains active.
+    choice Accept : (ContractId BondHolding, ContractId CashHolding, Optional (ContractId CashHolding))
+      with
+        cashHolding : ContractId CashHolding
+      controller buyer
+      do
+        cash <- fetch cashHolding
+        assertMsg "E_UNAUTHORIZED" (cash.owner == buyer)
+        assertMsg "E_WRONG_ASSET" (cash.issuer == cashIssuer)
+        assertMsg "E_WRONG_ASSET" (cash.instrument == cashInstrument)
+
+        (paidCash, change) <- exercise cashHolding SettleCashTransfer with
+          amount = cashAmount
+          newOwner = seller
+
+        newBond <- exercise bondHolding SettleBondTransfer with
+          tradeId = tradeId
+          newOwner = buyer
+
+        return (newBond, paidCash, change)
+
+    choice Reject : ContractId BondHolding
+      controller buyer
+      do
+        exercise bondHolding Unlock with tradeId = tradeId
+
+    choice Withdraw : ContractId BondHolding
+      controller seller
+      do
+        exercise bondHolding Unlock with tradeId = tradeId
