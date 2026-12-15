@@ -1,0 +1,195 @@
+module Main where
+
+import CantonSettlement
+import Daml.Script
+
+-- Shared parties used by the test setup. Each script gets a fresh ledger, so
+-- the same human-readable party names can be allocated independently.
+data TestParties = TestParties with
+  bankA : Party
+  bankB : Party
+  bondIssuer : Party
+  cashIssuer : Party
+
+allocateTestParties : Script TestParties
+allocateTestParties = do
+  bankA <- allocateParty "BankA"
+  bankB <- allocateParty "BankB"
+  bondIssuer <- allocateParty "BondIssuer"
+  cashIssuer <- allocateParty "CashIssuer"
+  return TestParties with
+    bankA = bankA
+    bankB = bankB
+    bondIssuer = bondIssuer
+    cashIssuer = cashIssuer
+
+issueInitialHoldings : TestParties -> Decimal -> Script (ContractId BondHolding, ContractId CashHolding)
+issueInitialHoldings parties cashAmount = do
+  bondCid <- submit parties.bondIssuer do
+    createCmd BondHolding with
+      issuer = parties.bondIssuer
+      owner = parties.bankA
+      instrument = "MOCK-BOND"
+      quantity = 100.0
+      lockedFor = None
+      observers = []
+
+  cashCid <- submit parties.cashIssuer do
+    createCmd CashHolding with
+      issuer = parties.cashIssuer
+      owner = parties.bankB
+      instrument = "MOCK-CASH"
+      quantity = cashAmount
+
+  return (bondCid, cashCid)
+
+proposeTrade : TestParties -> ContractId BondHolding -> Text -> Script (ContractId TradeProposal)
+proposeTrade parties bondCid tradeId =
+  submit parties.bankA do
+    exerciseCmd bondCid ProposeTrade with
+      buyer = parties.bankB
+      cashIssuer = parties.cashIssuer
+      cashInstrument = "MOCK-CASH"
+      cashAmount = 500.0
+      tradeId = tradeId
+
+acceptTrade : TestParties -> ContractId TradeProposal -> ContractId CashHolding -> Script (ContractId BondHolding, ContractId CashHolding, Optional (ContractId CashHolding))
+acceptTrade parties proposalCid cashCid =
+  submit parties.bankB do
+    exerciseCmd proposalCid Accept with
+      cashHolding = cashCid
+
+-- 1. BankA and BankB must be distinct parties. This matters because the
+-- settlement protocol requires two independently authorised bank roles.
+test_parties_are_distinct = script do
+  parties <- allocateTestParties
+  assert (parties.bankA /= parties.bankB)
+
+-- 2. Only the issuer is allowed to create the initial assets. The banks can
+-- observe their holdings, but a bank alone cannot mint a new holding.
+test_authorised_issuance = script do
+  parties <- allocateTestParties
+  (bondCid, cashCid) <- issueInitialHoldings parties 500.0
+
+  Some bond <- queryContractId parties.bankA bondCid
+  Some cash <- queryContractId parties.bankB cashCid
+  assert (bond.issuer == parties.bondIssuer)
+  assert (bond.owner == parties.bankA)
+  assert (bond.quantity == 100.0)
+  assert (cash.issuer == parties.cashIssuer)
+  assert (cash.owner == parties.bankB)
+  assert (cash.quantity == 500.0)
+
+  submitMustFail parties.bankA do
+    createCmd BondHolding with
+      issuer = parties.bondIssuer
+      owner = parties.bankA
+      instrument = "MOCK-BOND"
+      quantity = 100.0
+      lockedFor = None
+      observers = []
+
+-- 3. Proposing consumes the original bond and creates a buyer-visible,
+-- locked bond plus a TradeProposal. This is the reservation step.
+test_propose_trade = script do
+  parties <- allocateTestParties
+  (bondCid, _) <- issueInitialHoldings parties 500.0
+  proposalCid <- proposeTrade parties bondCid "proposal-test"
+
+  Some proposal <- queryContractId parties.bankB proposalCid
+  assert (proposal.seller == parties.bankA)
+  assert (proposal.buyer == parties.bankB)
+  assert (proposal.bondQuantity == 100.0)
+  assert (proposal.cashAmount == 500.0)
+
+  Some lockedBond <- queryContractId parties.bankB proposal.bondHolding
+  assert (lockedBond.lockedFor == Some "proposal-test")
+  None <- queryContractId parties.bankA bondCid
+  return ()
+
+-- 4. With 500 cash, BankB can accept. Both consuming transfers happen in
+-- one transaction, so the bond and cash legs succeed together.
+test_accept_succeeds_atomically = script do
+  parties <- allocateTestParties
+  (bondCid, cashCid) <- issueInitialHoldings parties 500.0
+  proposalCid <- proposeTrade parties bondCid "accept-test"
+
+  (newBondCid, paidCashCid, changeCid) <- acceptTrade parties proposalCid cashCid
+
+  Some newBond <- queryContractId parties.bankB newBondCid
+  Some paidCash <- queryContractId parties.bankA paidCashCid
+  assert (newBond.owner == parties.bankB)
+  assert (newBond.quantity == 100.0)
+  assert (paidCash.owner == parties.bankA)
+  assert (paidCash.quantity == 500.0)
+  assert (changeCid == None)
+  None <- queryContractId parties.bankB cashCid
+  None <- queryContractId parties.bankB proposalCid
+  return ()
+
+-- 5. With only 400 cash, Accept must fail. The failed transaction must not
+-- consume the proposal, unlock the bond, or alter BankB's cash holding.
+test_insufficient_cash_is_atomic = script do
+  parties <- allocateTestParties
+  (bondCid, cashCid) <- issueInitialHoldings parties 400.0
+  proposalCid <- proposeTrade parties bondCid "insufficient-cash-test"
+
+  submitMustFail parties.bankB do
+    exerciseCmd proposalCid Accept with
+      cashHolding = cashCid
+
+  Some proposal <- queryContractId parties.bankB proposalCid
+  Some lockedBond <- queryContractId parties.bankB proposal.bondHolding
+  Some unchangedCash <- queryContractId parties.bankB cashCid
+  assert (lockedBond.lockedFor == Some "insufficient-cash-test")
+  assert (unchangedCash.owner == parties.bankB)
+  assert (unchangedCash.quantity == 400.0)
+
+-- 6. Accept is controlled by BankB. BankA's attempt must be rejected and
+-- must leave the pending proposal and locked bond unchanged.
+test_wrong_bank_cannot_accept = script do
+  parties <- allocateTestParties
+  (bondCid, cashCid) <- issueInitialHoldings parties 500.0
+  proposalCid <- proposeTrade parties bondCid "wrong-bank-test"
+
+  submitMustFail parties.bankA do
+    exerciseCmd proposalCid Accept with
+      cashHolding = cashCid
+
+  Some proposal <- queryContractId parties.bankA proposalCid
+  Some lockedBond <- queryContractId parties.bankA proposal.bondHolding
+  assert (lockedBond.lockedFor == Some "wrong-bank-test")
+  Some unchangedCash <- queryContractId parties.bankB cashCid
+  assert (unchangedCash.quantity == 500.0)
+
+-- 7. Reject is controlled by BankB. It archives the proposal and replaces
+-- the locked bond with an unlocked holding owned by BankA; no cash moves.
+test_buyer_rejects_proposal = script do
+  parties <- allocateTestParties
+  (bondCid, cashCid) <- issueInitialHoldings parties 500.0
+  proposalCid <- proposeTrade parties bondCid "reject-test"
+  Some proposal <- queryContractId parties.bankB proposalCid
+
+  unlockedBondCid <- submit parties.bankB do
+    exerciseCmd proposalCid Reject
+
+  None <- queryContractId parties.bankB proposalCid
+  Some unlockedBond <- queryContractId parties.bankA unlockedBondCid
+  Some unchangedCash <- queryContractId parties.bankB cashCid
+  assert (unlockedBond.owner == parties.bankA)
+  assert (unlockedBond.lockedFor == None)
+  assert (unchangedCash.quantity == 500.0)
+  None <- queryContractId parties.bankA bondCid
+  return ()
+
+-- 8. Accept consumes the TradeProposal and both source holdings. A replay of
+-- Accept against the old proposal CID must therefore fail.
+test_consumed_proposal_cannot_be_exercised_again = script do
+  parties <- allocateTestParties
+  (bondCid, cashCid) <- issueInitialHoldings parties 500.0
+  proposalCid <- proposeTrade parties bondCid "replay-test"
+  _ <- acceptTrade parties proposalCid cashCid
+
+  submitMustFail parties.bankB do
+    exerciseCmd proposalCid Accept with
+      cashHolding = cashCid
