@@ -2,7 +2,6 @@
 
 from datetime import datetime, timezone
 from decimal import Decimal
-import hashlib
 
 from pydantic import ValidationError
 import pytest
@@ -12,7 +11,6 @@ from backend.db_models import (
     NewIdempotencyRecord,
     NewTrade,
     NewTransactionLogEntry,
-    request_hash,
 )
 
 
@@ -153,12 +151,6 @@ def test_idempotency_record_rejects_values_the_schema_refuses(changes):
     values.update(changes)
     with pytest.raises(ValidationError):
         NewIdempotencyRecord(**values)
-
-
-def test_request_hash_is_lower_case_sha256():
-    fingerprint = '["approve", "trade-1", {"cashHoldingId": null}]'
-    assert request_hash(fingerprint) == hashlib.sha256(fingerprint.encode()).hexdigest()
-    assert len(request_hash(fingerprint)) == 64
 
 
 def test_models_refuse_unknown_fields():

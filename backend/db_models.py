@@ -16,7 +16,6 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
-import hashlib
 from typing import Annotated, Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -170,7 +169,7 @@ class NewIdempotencyRecord(_Row):
     idempotency_key: Annotated[str, Field(min_length=1, max_length=255)]
     action: IdempotentAction
     trade_id: Optional[str] = None
-    request_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    request_hash: str = Field(pattern=r"^[0-9a-f]{64}$")  # SHA-256 (hex) of the fingerprint signature() in main.py builds
     command_id: NonEmptyText
     http_status: HttpStatus
     response: dict[str, Any]
@@ -178,13 +177,3 @@ class NewIdempotencyRecord(_Row):
 
 class IdempotencyRecord(NewIdempotencyRecord):
     created_at: datetime
-
-
-def request_hash(fingerprint: str) -> str:
-    """Return the SHA-256 (hex) of a request fingerprint.
-
-    The fingerprint is the string ``signature()`` in ``backend/main.py`` builds
-    from the action, the trade id and the request body.
-    """
-
-    return hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
