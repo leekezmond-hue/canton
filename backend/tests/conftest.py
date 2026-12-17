@@ -1,11 +1,5 @@
-"""Shared pytest fixtures.
-
-The PostgreSQL fixtures run only when TEST_DATABASE_URL is set, for example to
-the local Compose database. Each test module that uses them gets its own
-schema with every file in db/migrations/ applied, and the schema is dropped at
-the end, so existing tables and data are never touched:
-
-    TEST_DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton pytest -q -m database
+"""Shared pytest fixtures. The PostgreSQL ones give each test module its own
+schema and run only when TEST_DATABASE_URL is set (see test_db.py).
 """
 
 from __future__ import annotations

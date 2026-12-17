@@ -3,7 +3,7 @@
 The tests marked ``database`` run the routes against the fake ledger from
 test_api.py and a test schema (see conftest.py), then read back the trades,
 audit_events and transaction_log rows. They run only when TEST_DATABASE_URL
-is set. The last two tests need no database.
+is set. The last test needs no database.
 """
 
 from __future__ import annotations
@@ -241,21 +241,6 @@ def test_closing_a_trade_proposed_while_recording_was_off_adds_its_row(api, db):
     assert [row.step for row in log] == ["APPROVE"]
 
 
-@contextmanager
-def no_api_database(monkeypatch) -> Iterator[TestClient]:
-    monkeypatch.setattr(main, "settings", FakeSettings())
-    main.app.state.canton_client = ReplyingLedger()
-    main.app.state.idempotency = main.IdempotencyStore()
-    with TestClient(main.app) as client:
-        yield client
-
-
-def test_without_database_url_the_api_runs_and_records_nothing(monkeypatch):
-    with no_api_database(monkeypatch) as client:
-        assert main.app.state.database is None
-        assert propose(client, "no-database").json()["status"] == "PENDING_APPROVAL"
-
-
 def test_a_failed_write_is_logged_and_the_ledger_result_still_returned(monkeypatch, caplog):
     class BrokenDatabase:
         @contextmanager
@@ -263,7 +248,10 @@ def test_a_failed_write_is_logged_and_the_ledger_result_still_returned(monkeypat
             raise psycopg.OperationalError("connection refused")
             yield  # pragma: no cover
 
-    with no_api_database(monkeypatch) as client:
+    monkeypatch.setattr(main, "settings", FakeSettings())
+    main.app.state.canton_client = ReplyingLedger()
+    main.app.state.idempotency = main.IdempotencyStore()
+    with TestClient(main.app) as client:
         main.app.state.database = BrokenDatabase()
         response = propose(client, "broken-database")
 

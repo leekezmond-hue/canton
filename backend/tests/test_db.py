@@ -1,7 +1,9 @@
 """PostgreSQL tests for backend/db.py.
 
-They run only when TEST_DATABASE_URL is set, and the ``db`` fixture in
-conftest.py gives them a schema of their own:
+They run only when TEST_DATABASE_URL is set, for example to the local Compose
+database. Each run creates its own schema, applies every file in
+db/migrations/ to it, and drops it at the end, so existing tables and data are
+never touched:
 
     TEST_DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton pytest -q -m database
 """

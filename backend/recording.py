@@ -1,22 +1,11 @@
 """Records each state-changing API request in PostgreSQL (#43).
 
-While a route handles a request it fills in a ``RequestRecord``: which bank
-asked, the command it submitted and Canton's answer, and the trade as it
-stands afterwards. When the request ends, ``write_record`` stores it in one
-database transaction:
-
-- an ``audit_events`` row for every request, including the ones the backend
-  refuses before reaching the ledger (F2 and F6 through the API, F4, F5), with
-  the error code and HTTP status the API returned;
-- a ``transaction_log`` row when Canton committed or refused the command. A
-  timeout, a lost connection or a server error gets no row, because the
-  command may still have committed;
-- the ``trades`` row: added when a proposal commits, and closed when an
-  approval or a rejection commits.
-
-Canton is the source of truth, so recording never changes the API's answer.
-Without ``DATABASE_URL`` nothing is recorded, and when a write fails the error
-is logged and the request still returns the ledger's result.
+A route fills in a ``RequestRecord`` while it handles the request, and
+``write_record`` stores its ``trades``, ``transaction_log`` and
+``audit_events`` rows in one transaction once the outcome is known;
+``db/README.md`` lists the rows each outcome writes. Canton is the source of
+truth, so recording never changes the API's answer: without ``DATABASE_URL``
+nothing is recorded, and a failed write is logged.
 """
 
 from __future__ import annotations
@@ -26,18 +15,14 @@ import logging
 from typing import Any, Mapping, Optional
 
 try:  # Works both with `uvicorn main:app` from backend and package imports.
-    from .canton_client import CantonClientError
     from .db import Connection, Database, get_trade, insert_audit_event, insert_trade, update_trade_status
     from .db_models import AuditAction, NewAuditEvent, NewTrade
     from .transaction_logger import LedgerCommand, log_command
 except ImportError:  # pragma: no cover - exercised by the documented uvicorn command
-    from canton_client import CantonClientError
     from db import Connection, Database, get_trade, insert_audit_event, insert_trade, update_trade_status
     from db_models import AuditAction, NewAuditEvent, NewTrade
     from transaction_logger import LedgerCommand, log_command
 
-
-logger = logging.getLogger(__name__)
 
 ANONYMOUS = "anonymous"  # audit actor when X-Dev-Party is missing or names no bank
 
@@ -53,19 +38,8 @@ class RequestRecord:
     detail: dict[str, Any] = field(default_factory=dict)
     command: Optional[LedgerCommand] = None  # set when a command is submitted
     reply: Optional[Mapping[str, Any]] = None  # Canton's reply when it committed the command
-    refused: bool = False  # Canton answered that it would not commit the command
-    trade: Optional[dict[str, Any]] = None  # NewTrade fields; checked when the row is written
-
-
-def canton_refused(exc: CantonClientError) -> bool:
-    """Whether Canton answered that the command will not commit.
-
-    Canton answers a refused command, such as a failed Daml assertion, with an
-    HTTP 4xx status. A timeout or a lost connection has no status, and a 5xx
-    says nothing about the command, so it may still have committed.
-    """
-
-    return exc.status_code is not None and 400 <= exc.status_code < 500
+    canton_status: Optional[int] = None  # HTTP status of Canton's error answer, if any
+    trade: Any = None  # main.ResolvedTrade with the status the command leaves it in
 
 
 def write_record(
@@ -80,60 +54,52 @@ def write_record(
 
     if database is None:
         return
-    try:
-        with database.transaction() as conn:
-            if record.command is not None and record.reply is not None:
-                log_command(conn, record.command, response=record.reply)
-            elif record.command is not None and record.refused:
-                log_command(conn, record.command, error_code=outcome)
-            if record.trade is not None:
-                _store_trade(conn, _trade_row(record))
-            insert_audit_event(conn, _audit_event(record, outcome, http_status, message))
-    except Exception:  # Recording must never change the ledger's answer to the caller.
-        logger.exception(
-            "Could not record the %s request (outcome %s, trade %s) in PostgreSQL",
-            record.action, outcome, record.trade_id,
-        )
-
-
-def _audit_event(record: RequestRecord, outcome: str, http_status: int, message: Optional[str]) -> NewAuditEvent:
     detail = dict(record.detail)
     if record.command is not None:
         detail["commandId"] = record.command.command_id
     if message:
         detail["message"] = message
-    return NewAuditEvent(
-        actor=record.actor,
-        action=record.action,
-        trade_id=record.trade_id,
-        outcome=outcome,
-        http_status=http_status,
-        idempotency_key=record.idempotency_key,
-        detail=detail,
-    )
+    try:
+        with database.transaction() as conn:
+            if record.command is not None and record.reply is not None:
+                log_command(conn, record.command, response=record.reply)
+            # Canton answers a command it refuses, such as one whose Daml assertion fails, with an
+            # HTTP 4xx. A timeout or a lost connection has no status and a 5xx says nothing about
+            # the command, which may still have committed, so those get no row.
+            elif record.command is not None and 400 <= (record.canton_status or 0) < 500:
+                log_command(conn, record.command, error_code=outcome)
+            if record.trade is not None:
+                _store_trade(conn, record)
+            insert_audit_event(conn, NewAuditEvent(
+                actor=record.actor, action=record.action, trade_id=record.trade_id, outcome=outcome,
+                http_status=http_status, idempotency_key=record.idempotency_key, detail=detail,
+            ))
+    except Exception:  # Recording must never change the ledger's answer to the caller.
+        logging.getLogger(__name__).exception(
+            "Could not record the %s request (outcome %s, trade %s) in PostgreSQL",
+            record.action, outcome, record.trade_id,
+        )
 
 
-def _trade_row(record: RequestRecord) -> NewTrade:
-    fields = dict(record.trade or {})
-    if fields.get("status") == "SETTLED":
-        # The settlement time is the Accept transaction's effectiveAt.
-        transaction = (record.reply or {}).get("transaction") or {}
-        fields["settle_update_id"] = transaction.get("updateId")
-        fields["settled_at"] = transaction.get("effectiveAt")
-    return NewTrade(**fields)
+def _store_trade(conn: Connection, record: RequestRecord) -> None:
+    """Add the trade's row, or move it to the new status.
 
-
-def _store_trade(conn: Connection, trade: NewTrade) -> None:
-    """Add the trade, or move its stored row to the new status.
-
-    A trade proposed while recording was off has no row yet, so closing it
-    adds the row with its final status.
+    A trade proposed while recording was off has no row yet, so closing it adds
+    the row with its final status. A settled trade's time is the ``Accept``
+    transaction's ``effectiveAt``.
     """
 
-    stored = get_trade(conn, trade.trade_id)
+    trade = record.trade
+    settlement = ((record.reply or {}).get("transaction") or {}) if trade.status == "SETTLED" else {}
+    row = NewTrade(
+        trade_id=trade.trade_id, seller=trade.seller, buyer=trade.buyer,
+        bond_instrument=trade.bond_instrument, bond_issuer=trade.bond_issuer, quantity=trade.bond_quantity,
+        cash_instrument=trade.cash_instrument, cash_issuer=trade.cash_issuer, price=trade.cash_amount,
+        status=trade.status, proposal_cid=trade.proposal_id,
+        settle_update_id=settlement.get("updateId"), settled_at=settlement.get("effectiveAt"),
+    )
+    stored = get_trade(conn, row.trade_id)
     if stored is None:
-        insert_trade(conn, trade)
-    elif stored.status != trade.status:
-        update_trade_status(
-            conn, trade.trade_id, trade.status, settle_update_id=trade.settle_update_id, settled_at=trade.settled_at
-        )
+        insert_trade(conn, row)
+    elif stored.status != row.status:
+        update_trade_status(conn, row.trade_id, row.status, settle_update_id=row.settle_update_id, settled_at=row.settled_at)

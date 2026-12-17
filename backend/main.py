@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
@@ -21,17 +21,14 @@ try:  # Works both with `uvicorn main:app` from backend and package imports.
     from .canton_client import ActiveContract, CantonClient, CantonClientError, error_code_from_message
     from .db import Database
     from .db_models import AuditAction
-    from .recording import ANONYMOUS, RequestRecord, canton_refused, write_record
+    from .recording import ANONYMOUS, RequestRecord, write_record
     from .transaction_logger import LedgerCommand
 except ImportError:  # pragma: no cover - exercised by the documented uvicorn command
     from canton_client import ActiveContract, CantonClient, CantonClientError, error_code_from_message
     from db import Database
     from db_models import AuditAction
-    from recording import ANONYMOUS, RequestRecord, canton_refused, write_record
+    from recording import ANONYMOUS, RequestRecord, write_record
     from transaction_logger import LedgerCommand
-
-
-logger = logging.getLogger(__name__)
 
 
 TEMPLATE_NAMES = {"BondHolding", "CashHolding", "TradeProposal"}
@@ -490,52 +487,6 @@ def recorded_request(
     write_record(app.state.database, record, outcome="OK", http_status=200)
 
 
-def replayed(record: RequestRecord, previous: dict[str, Any]) -> dict[str, Any]:
-    record.trade_id = previous.get("tradeId", record.trade_id)
-    record.detail["replayed"] = True
-    return previous
-
-
-def submit(
-    record: RequestRecord,
-    command: LedgerCommand,
-    template_name: str,
-    contract_id: str,
-    choice: str,
-    argument: dict[str, Any],
-    **options: Any,
-) -> None:
-    """Exercise ``choice`` as ``command`` describes and keep Canton's answer on the record."""
-
-    record.command = command
-    try:
-        record.reply = client().exercise(
-            template_name, contract_id, choice, argument,
-            act_as=command.acting_party, command_id=command.command_id, **options,
-        )
-    except CantonClientError as exc:
-        record.refused = canton_refused(exc)
-        raise ledger_error(exc) from exc
-
-
-def trade_row(trade: ResolvedTrade, status: TradeStatus) -> dict[str, Any]:
-    """The trades row for ``trade`` with ``status``; recording.py adds the settlement fields."""
-
-    return {
-        "trade_id": trade.trade_id,
-        "seller": trade.seller,
-        "buyer": trade.buyer,
-        "bond_instrument": trade.bond_instrument,
-        "bond_issuer": trade.bond_issuer,
-        "quantity": trade.bond_quantity,
-        "cash_instrument": trade.cash_instrument,
-        "cash_issuer": trade.cash_issuer,
-        "price": trade.cash_amount,
-        "status": status,
-        "proposal_cid": trade.proposal_id,
-    }
-
-
 def action(
     trade_id: str,
     *,
@@ -548,7 +499,8 @@ def action(
     request_signature = signature(action_name, trade_id, body)
     previous = app.state.idempotency.get(actor, key, request_signature)
     if previous is not None:
-        return replayed(record, previous)
+        record.detail["replayed"] = True
+        return previous
 
     trade = find_trade(actor, trade_id)
     expected_actor = trade.buyer if action_name in {"approve", "reject"} else trade.seller
@@ -586,18 +538,23 @@ def action(
     else:
         choice = "Reject"
 
-    command = LedgerCommand(
-        step="APPROVE" if choice == "Accept" else "REJECT",
-        acting_party=actor,
-        command_id=command_id(key),
-        trade_id=trade_id,
-        cash_amount=trade.cash_amount,
-        cash_instrument=trade.cash_instrument,
-    )
-    submit(record, command, "TradeProposal", proposal.contract_id, choice, choice_argument, read_as=[trade.seller, trade.buyer])
-    # The committed choice closes the proposal, so the stored trade follows the ledger
-    # even if the read below fails.
-    record.trade = trade_row(trade, "SETTLED" if choice == "Accept" else "REJECTED")
+    record.command = LedgerCommand("APPROVE" if choice == "Accept" else "REJECT", actor, command_id(key), trade_id,
+                                   cash_amount=trade.cash_amount, cash_instrument=trade.cash_instrument)
+    try:
+        record.reply = client().exercise(
+            "TradeProposal",
+            proposal.contract_id,
+            choice,
+            choice_argument,
+            act_as=actor,
+            command_id=command_id(key),
+            read_as=[trade.seller, trade.buyer],
+        )
+    except CantonClientError as exc:
+        record.canton_status = exc.status_code
+        raise ledger_error(exc) from exc
+    # Set before the read below, so the stored trade follows the ledger even if that read fails.
+    record.trade = replace(trade, status="SETTLED" if choice == "Accept" else "REJECTED")
 
     updated = find_trade(actor, trade_id)
     if updated.status == "PENDING_APPROVAL":
@@ -608,27 +565,22 @@ def action(
     return response
 
 
-def open_database() -> Optional[Database]:
-    """Open the PostgreSQL pool named by DATABASE_URL, or return None when it is not set."""
-
-    if not os.getenv("DATABASE_URL"):
-        logger.warning("DATABASE_URL is not set, so requests are not recorded in PostgreSQL.")
-        return None
-    database = Database.from_env()
-    try:
-        database.pool.wait(timeout=10.0)
-    except PoolTimeout as exc:
-        database.close()
-        raise RuntimeError(
-            "DATABASE_URL is set, but PostgreSQL did not accept a connection within 10 seconds. "
-            "Start it with `docker compose up -d --wait db`, or unset DATABASE_URL to run without recording."
-        ) from exc
-    return database
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    database = open_database()
+    """Open PostgreSQL when DATABASE_URL is set; without it the API records nothing."""
+
+    database = Database.from_env() if os.getenv("DATABASE_URL") else None
+    if database is None:
+        logging.getLogger(__name__).warning("DATABASE_URL is not set, so requests are not recorded in PostgreSQL.")
+    else:
+        try:
+            database.pool.wait(timeout=10.0)
+        except PoolTimeout as exc:
+            database.close()
+            raise RuntimeError(
+                "DATABASE_URL is set, but PostgreSQL did not accept a connection within 10 seconds. "
+                "Start it with `docker compose up -d --wait db`, or unset DATABASE_URL to run without recording."
+            ) from exc
     app.state.database = database
     try:
         yield
@@ -700,27 +652,23 @@ def propose_settlement(
     x_dev_party: Optional[str] = Header(None, alias="X-Dev-Party"),
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> Union[TradeResponse, dict[str, Any]]:
-    body = trade.model_dump(mode="json")
-    with recorded_request("PROPOSE", x_dev_party, idempotency_key, body, trade.tradeId) as record:
-        return propose(trade, body, record, idempotency_key)
+    with recorded_request("PROPOSE", x_dev_party, idempotency_key, trade.model_dump(mode="json"), trade.tradeId) as record:
+        return propose(trade, record, idempotency_key)
 
 
-def propose(
-    trade: SettlementProposalRequest,
-    body: dict[str, Any],
-    record: RequestRecord,
-    idempotency_key: Optional[str],
-) -> Union[TradeResponse, JSONResponse]:
+def propose(trade: SettlementProposalRequest, record: RequestRecord, idempotency_key: Optional[str]) -> Union[TradeResponse, JSONResponse]:
     seller = record.actor
     if not idempotency_key:
         raise ApiErrorException(400, "E_DUPLICATE_REQUEST", "Idempotency-Key is required for state-changing requests.")
-    request_signature = signature("propose", trade.tradeId or "", body)
+    request_signature = signature("propose", trade.tradeId or "", trade.model_dump(mode="json"))
     previous = app.state.idempotency.get(seller, idempotency_key, request_signature)
     if previous is not None:
+        record.trade_id = previous["tradeId"]
+        record.detail["replayed"] = True
         # The replay marker is intentionally added by IdempotencyStore. Return
         # the stored JSON directly so the TradeResponse model does not strip
         # the extra ``replayed`` field from an idempotent replay.
-        return JSONResponse(status_code=200, content=replayed(record, previous))
+        return JSONResponse(status_code=200, content=previous)
 
     buyer = resolve_party(trade.buyer)
     if buyer == seller:
@@ -750,31 +698,29 @@ def propose(
         raise ApiErrorException(422, "E_WRONG_ASSET", "No matching cash issuer is visible for the buyer.")
 
     trade_id = record.trade_id = trade.tradeId or f"trade-{uuid4().hex}"
-    command = LedgerCommand(
-        step="PROPOSE",
-        acting_party=seller,
-        command_id=command_id(idempotency_key),
-        trade_id=trade_id,
-        cash_amount=trade.cash,
-        cash_instrument=trade.cashInstrument,
-    )
-    submit(
-        record,
-        command,
-        "BondHolding",
-        selected.contract_id,
-        "ProposeTrade",
-        {
-            "buyer": buyer,
-            "cashIssuer": cash_issuer,
-            "cashInstrument": trade.cashInstrument,
-            "cashAmount": decimal_text(trade.cash),
-            "tradeId": trade_id,
-        },
-    )
+    record.command = LedgerCommand("PROPOSE", seller, command_id(idempotency_key), trade_id,
+                                   cash_amount=trade.cash, cash_instrument=trade.cashInstrument)
+    try:
+        record.reply = client().exercise(
+            "BondHolding",
+            selected.contract_id,
+            "ProposeTrade",
+            {
+                "buyer": buyer,
+                "cashIssuer": cash_issuer,
+                "cashInstrument": trade.cashInstrument,
+                "cashAmount": decimal_text(trade.cash),
+                "tradeId": trade_id,
+            },
+            act_as=seller,
+            command_id=command_id(idempotency_key),
+        )
+    except CantonClientError as exc:
+        record.canton_status = exc.status_code
+        raise ledger_error(exc) from exc
 
     proposed = find_trade(seller, trade_id)
-    record.trade = trade_row(proposed, "PENDING_APPROVAL")
+    record.trade = replace(proposed, status="PENDING_APPROVAL")
     result = trade_response(proposed)
     app.state.idempotency.put(seller, idempotency_key, request_signature, result.model_dump())
     return result
