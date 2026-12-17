@@ -21,7 +21,7 @@ cc_rewarded    = cc_burned x reward_ratio
 net_cc         = cc_burned - cc_rewarded
 ```
 
-Each term maps to a `transaction_log` column of the same name with an `est_` prefix for the outputs. `est_net_cc` is computed by the database.
+Each term maps to a `transaction_log` column of the same name with an `est_` prefix for the outputs. `est_net_cc` is computed by the database. The backend computes the rest in `backend/fee_model.py`, whose defaults match this page, and rounds `traffic_bytes` down to a whole byte (the 5, 20 and 50 KB cases need no rounding). Its tests check the worked example below, so a change to one has to be made in the other.
 
 ## Parameters
 
@@ -52,7 +52,7 @@ The surcharge is small. Four recipients add 0.16% to a message, so the recipient
 
 1. **One estimate per ledger command.** A settlement is two commands, PROPOSE and APPROVE, so it gets two rows.
 2. **Free base rate.** `est_billable_bytes` equals `est_traffic_bytes`, which treats the free allowance as already used up. The estimate is therefore the marginal cost of one more settlement for a participant that is already busy. At demo volume the free allowance would cover everything: 400,000 bytes per 20 minutes is about 19 base-case submissions per participant, so a bank proposing or approving fewer trades than that would pay nothing.
-3. **Rejected commands.** F2 (`E_INSUFFICIENT_FUNDS`) and F6 (`E_ASSET_LOCKED`) fail during Daml interpretation on the submitting participant. We assume this happens before anything is sent to the sequencer, so these rows get 0 traffic and 0 fee. The traffic docs do not cover this case. They only say that events rejected after sequencing still use traffic and that not every failed submission does. This needs checking on LocalNet.
+3. **Rejected commands.** F2 (`E_INSUFFICIENT_FUNDS`) and F6 (`E_ASSET_LOCKED`) fail during Daml interpretation on the submitting participant. We assume this happens before anything is sent to the sequencer, so these rows get 0 traffic and 0 fee. They record `est_message_bytes` as 0 and keep the step's `recipients`, so the stored inputs reproduce the zero estimate. The traffic docs do not cover this case. They only say that events rejected after sequencing still use traffic and that not every failed submission does. This needs checking on LocalNet.
 4. **Requests that never reach the ledger.** F4 (`E_UNAUTHORIZED`) and F5 (`E_DUPLICATE_REQUEST`) are stopped by the backend, so they produce an `audit_events` row but no `transaction_log` row and no fee.
 5. **Every row records its inputs** (`assumptions_version`, `recipients`, `est_message_bytes`, `traffic_price_usd_per_mb`, `cc_price_usd`, `reward_ratio`, `calibrated`), so any estimate can be recomputed with other values later.
 

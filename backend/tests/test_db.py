@@ -35,6 +35,7 @@ from backend.db import (
     update_trade_status,
 )
 from backend.db_models import NewAuditEvent, NewIdempotencyRecord, NewTrade, NewTransactionLogEntry
+from backend.transaction_logger import LedgerCommand, log_command
 
 
 pytestmark = pytest.mark.database
@@ -243,6 +244,22 @@ def test_transaction_log_stores_a_rejected_command_without_an_update(db):
     assert len(rows) == 1
     assert rows[0].update_id is None and rows[0].error_code == "E_INSUFFICIENT_FUNDS"
     assert rows[0].created_templates == [] and rows[0].est_net_cc is None
+
+
+def test_logged_commands_keep_the_research_columns(db):
+    approve = LedgerCommand(
+        step="APPROVE", acting_party=B, command_id="fastapi-" + "5" * 64, trade_id="trade-1",
+        cash_amount=Decimal("500"), cash_instrument="MOCK-CASH",
+    )
+    reply = {"transaction": {"updateId": "1220logged", "offset": 58, "synchronizerId": "sandbox::1220sync", "events": []}}
+    with db.transaction() as conn:
+        rejected = log_command(conn, approve, error_code="E_INSUFFICIENT_FUNDS")
+        committed = log_command(conn, approve, response=reply)
+    with db.transaction() as conn:
+        assert list_transaction_log(conn, "trade-1") == [rejected, committed]
+    assert committed.currency == "MOCK-CASH" and committed.synchronizer_id == "sandbox::1220sync"
+    assert committed.notional == Decimal("500") and committed.est_net_cc == Decimal("17.5426920046")
+    assert rejected.notional == 0 and rejected.est_net_cc == 0 and rejected.synchronizer_id is None
 
 
 def idempotency_record(party: str = A, request_hash: str = "a" * 64) -> NewIdempotencyRecord:

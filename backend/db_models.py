@@ -114,11 +114,13 @@ class NewTransactionLogEntry(_Row):
     outcome: LedgerOutcome
     error_code: Optional[str] = Field(default=None, pattern=r"^E_[A-Z_]+$")
     update_id: Optional[str] = None
+    synchronizer_id: Optional[str] = None  # added by 004
     ledger_offset: Optional[Annotated[int, Field(ge=0)]] = None
     created_templates: list[str] = Field(default_factory=list)
     archived_templates: list[str] = Field(default_factory=list)
     stakeholders: list[str] = Field(default_factory=list)
     notional: NonNegativeAmount = Decimal("0")
+    currency: Optional[str] = None  # added by 004; the unit of notional, e.g. MOCK-CASH
     payload_bytes: Optional[NonNegativeInt] = None
 
     assumptions_version: Optional[str] = None

@@ -172,14 +172,15 @@ JSON Ledger API v2 endpoints used:
 
 ## Database and logging (Data/Integration)
 
-`db/migrations/` creates `trades`, `audit_events` and `transaction_log` (`001`) and `idempotency_keys` (`002`, #31). `003` stores column comments that match the backend, because merged migrations are never edited. `backend/db_models.py` has a Pydantic model for each table's rows and `backend/db.py` has one function per read or write; each write takes an open connection, so the writes for one ledger result can share a transaction. The API does not call them yet (#43, #51).
+`db/migrations/` creates `trades`, `audit_events` and `transaction_log` (`001`) and `idempotency_keys` (`002`, #31). `003` stores column comments that match the backend, because merged migrations are never edited, and `004` adds `currency` and `synchronizer_id` to `transaction_log` for the research export. `backend/db_models.py` has a Pydantic model for each table's rows and `backend/db.py` has one function per read or write; each write takes an open connection, so the writes for one ledger result can share a transaction. `backend/transaction_logger.py` builds a `transaction_log` row from the ledger's reply or the returned error code, with the estimate from `backend/fee_model.py` (#30). The API does not call any of them yet (#43, #51).
 
 - Write a row only after the ledger command's result is known.
 - `transaction_log` has one row per command submitted to the ledger, committed or rejected. A request the backend refuses before submitting (F2 and F6 through the API, F4, F5) sends nothing to the network, so it gets an `audit_events` row only, with no `transaction_log` row and no fee.
 - Record the error code and HTTP status the backend actually returns, so the log stays correct if the error handling changes (#52).
 - Store full party ids; derive the short name from the part before `::` when exporting.
 - A trade's settlement time is the `effectiveAt` of its `Accept` transaction.
-- Dex's data spec for the research exhibit is in the team's master doc (Week 1 tab). It asks for a few columns the schema doesn't have yet, such as `currency` and `synchronizer_id`.
+- `notional` is the cash moved, so only a committed `APPROVE` has one, and `currency` names its unit (`MOCK-CASH`, not USD).
+- Dex's data spec for the research exhibit is in the team's master doc (Week 1 tab). `004` adds the columns it asks for that the ledger can fill. Its traffic-balance, message-level and network tokenomics fields need LocalNet or network data, which the sandbox does not have.
 
 ### Fee model
 
@@ -207,6 +208,8 @@ backend/main.py                   FastAPI routes, idempotency records, trade rea
 backend/canton_client.py          JSON Ledger API v2 client
 backend/db_models.py              Pydantic models for the database rows
 backend/db.py                     PostgreSQL connection pool and queries (psycopg 3)
+backend/fee_model.py              fee estimate per ledger command (docs/fee-assumptions.md)
+backend/transaction_logger.py     transaction_log rows from ledger replies
 backend/tests/                    pytest: API, client and model tests, plus Canton tests (marker `integration`) and PostgreSQL tests (marker `database`)
 db/migrations/                    SQL schema, applied on the database's first start (see db/README.md)
 frontend/                         React + TypeScript dashboard; the mock adapter is in src/mocks/
@@ -217,7 +220,7 @@ docs/fee-assumptions.md           fee model parameters with sources and dates
 docker-compose.yml                PostgreSQL
 ```
 
-Planned: `samples/` (`settlements.json`, `transaction_log.csv`), seed and reset scripts (#46), the transaction logger and fee model (#30), and the CSV export (#32).
+Planned: `samples/` (`settlements.json`, `transaction_log.csv`), seed and reset scripts (#46), and the CSV export (#32).
 
 ## Commands
 
