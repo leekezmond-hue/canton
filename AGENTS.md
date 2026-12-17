@@ -54,7 +54,7 @@ The build plan was written before the code. Where the two differ, the team follo
 | F2 through the API | `Accept` fails on the ledger | The backend finds no cash holding large enough and returns `E_INSUFFICIENT_FUNDS` (422) without submitting anything |
 | F6 through the API | `ProposeTrade` fails with `E_ASSET_LOCKED` (409) | The backend skips locked holdings and returns `E_WRONG_ASSET` (422) without submitting anything |
 | HTTP statuses | One status per error code | Some codes have more than one status (see the table under Backend API) |
-| Idempotency | An `idempotency_keys` table | Records kept in memory and lost on restart, until #31 (schema) and #51 (wiring) |
+| Idempotency | An `idempotency_keys` table keyed by the key | Records kept in memory and lost on restart. The table exists (#31), keyed by party and key as the code does; #51 switches the backend to it |
 
 ## Settlement scenario
 
@@ -172,7 +172,7 @@ JSON Ledger API v2 endpoints used:
 
 ## Database and logging (Data/Integration)
 
-`db/migrations/001_initial_schema.sql` creates `trades`, `audit_events` and `transaction_log`. The `idempotency_keys` table comes next (#31). The backend does not write to PostgreSQL yet (#43).
+`db/migrations/` creates `trades`, `audit_events` and `transaction_log` (`001`) and `idempotency_keys` (`002`, #31). `003` stores column comments that match the backend, because merged migrations are never edited. The backend does not read or write PostgreSQL yet (#43, #51).
 
 - Write a row only after the ledger command's result is known.
 - `transaction_log` has one row per command submitted to the ledger, committed or rejected. A request the backend refuses before submitting (F2 and F6 through the API, F4, F5) sends nothing to the network, so it gets an `audit_events` row only, with no `transaction_log` row and no fee.
