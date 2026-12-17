@@ -28,7 +28,7 @@ The build must show:
 | Data/Integration | Wei Feng | PostgreSQL schema and models, audit and transaction logging, idempotency schema, fee model and its unit tests, CSV export, seed/reset scripts, integration tests |
 | Research | Dex | Research note (not in this repo); specifies the data the quantitative exhibit needs; consumes `transaction_log` exports |
 
-The team plan gives every backend task to Kezmond and Tanmay together. How they divide that work between them is up to the two of them.
+The team plan gives every backend task to Kezmond and Tanmay together. Whenever Tanmay is not available, Kezmond takes on Tanmay's tasks. Beyond that, how they divide the work is up to the two of them.
 
 ## Project requirements
 
@@ -248,5 +248,5 @@ LocalNet fee calibration is not in the timeline. The team plan treats LocalNet a
 2. Whether LocalNet fee calibration happens at all, and who runs it (needs a machine with about 24 GB of RAM or more).
 3. Bearer tokens (recommended for the MVP) or JWT.
 4. Who keeps the Pydantic models in sync with the Daml templates.
-5. How Kezmond and Tanmay divide the backend tasks between them.
+5. How Kezmond and Tanmay divide the backend tasks between them. Settled so far: Kezmond covers Tanmay's tasks whenever Tanmay is not available.
 6. Which `transaction_log` columns and runs Dex needs for the research exhibit. Dex's Phase 1 task is to specify this, so it is due by 14 Dec.
