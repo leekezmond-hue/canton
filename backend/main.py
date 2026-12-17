@@ -234,28 +234,6 @@ class IdempotencyStore:
         self._records[(party, key)] = (signature, dict(response))
 
 
-settings = Settings()
-app = FastAPI(title="Canton Settlement API")
-app.state.settings = settings
-app.state.canton_client = CantonClient(
-    settings.api_url,
-    package_name=settings.package_name,
-    package_id=settings.package_id,
-    user_id=settings.user_id,
-)
-app.state.idempotency = IdempotencyStore()
-
-
-@app.exception_handler(ApiErrorException)
-async def api_error_handler(_: Request, exc: ApiErrorException) -> JSONResponse:
-    return JSONResponse(status_code=exc.status_code, content=exc.body)
-
-
-@app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
-
-
 def client() -> CantonClient:
     return app.state.canton_client
 
