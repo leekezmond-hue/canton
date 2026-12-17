@@ -1,6 +1,6 @@
 # Database
 
-PostgreSQL 16 in Docker. It holds trades, the audit trail and the transaction log. It never holds balances, because the Canton ledger is the source of truth for holdings.
+PostgreSQL 16 in Docker. It holds trades, the audit trail, idempotency keys and the transaction log. It never holds balances, because the Canton ledger is the source of truth for holdings.
 
 ## Quick start
 
@@ -20,7 +20,7 @@ Run these from the repository root with Docker running.
    docker compose up -d --wait db
    ```
 
-3. Check that the tables exist. It should list `audit_events`, `trades` and `transaction_log`:
+3. Check that the tables exist. It should list `audit_events`, `idempotency_keys`, `trades` and `transaction_log`:
 
    ```bash
    docker compose exec db psql -U canton -d canton -c "\dt"
@@ -43,15 +43,19 @@ The commands on this page use the default user and database name from `.env.exam
 | `trades` | proposal that committed on the ledger | Status moves only from `PENDING_APPROVAL` to `SETTLED`, `REJECTED` or `WITHDRAWN`. A trigger refuses any other change |
 | `audit_events` | API request, including refused ones | Append-only: `UPDATE` and `DELETE` are refused, `TRUNCATE` is allowed for resets |
 | `transaction_log` | command submitted to the ledger, committed or rejected | Fee columns are estimates from `docs/fee-assumptions.md` unless `calibrated` is true |
+| `idempotency_keys` | party and `Idempotency-Key` that got a successful response | Write-once: `UPDATE` is refused, `DELETE` and `TRUNCATE` are allowed. The backend still keeps these records in memory until #51 |
 
-`audit_events` and `transaction_log` have no foreign key to `trades`, so a request about a trade that does not exist, or a proposal the ledger rejected (F6), is still logged. The `idempotency_keys` table arrives in Phase 2 (#31).
+`audit_events` and `transaction_log` have no foreign key to `trades`, so a request about a trade that does not exist, or a proposal that was refused (F6), is still logged.
+
+Party columns hold full Canton party ids such as `BankA::1220...`, and `trades.settled_at` is the `effectiveAt` of the `Accept` transaction. The comments in `001_initial_schema.sql` were written before the backend existed and assume short names and a `SettlementRecord` template. `003_column_comments.sql` stores the corrected descriptions in the database, so `\d+ trades` shows them.
 
 ## Migrations
 
-Files in `db/migrations/` run in name order, once, when the `pgdata` volume is first created. A new migration does not run on a database that already exists. Either apply it by hand:
+Files in `db/migrations/` run in name order, once, when the `pgdata` volume is first created. A new migration does not run on a database that already exists. If your database was created before `002` and `003` were merged, either apply them by hand, in order:
 
 ```bash
-docker compose exec -T db psql -U canton -d canton -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/002_example.sql
+docker compose exec -T db psql -U canton -d canton -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/002_idempotency_keys.sql
+docker compose exec -T db psql -U canton -d canton -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/003_column_comments.sql
 ```
 
 or start again from an empty database, which deletes all data:
@@ -61,12 +65,12 @@ docker compose down -v
 docker compose up -d db
 ```
 
-Name a new file with the next number, such as `002_idempotency_keys.sql`, and never edit a migration that has already been merged.
+Name a new file with the next number, such as `004_what_it_changes.sql`, and never edit a migration that has already been merged.
 
 ## Clear the data between demo runs
 
 ```bash
-docker compose exec -T db psql -U canton -d canton -c "TRUNCATE audit_events, transaction_log, trades"
+docker compose exec -T db psql -U canton -d canton -c "TRUNCATE audit_events, transaction_log, trades, idempotency_keys"
 ```
 
 The seed/reset scripts in Phase 3 (#46) will replace this.
