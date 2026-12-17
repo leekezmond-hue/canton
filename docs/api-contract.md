@@ -618,9 +618,10 @@ the standard `{"detail":[...]}` shape rather than the custom `ApiError`
 shape. This can occur when required fields are missing or a Decimal value is
 invalid. Canton errors are converted by the backend into the custom shape.
 
-The frontend `ErrorCode` union currently omits `E_WRONG_ASSET` and
-`E_ASSET_LOCKED`; the frontend teammate must add them or explicitly agree on
-another display/mapping strategy before these failures are wired end to end.
+Task #25 adds `E_WRONG_ASSET` and `E_ASSET_LOCKED` to the frontend `ErrorCode`
+union and display messages. The proposal form explains locked holdings before
+submission; the mock submit path follows the current backend precheck, which
+returns `E_WRONG_ASSET` for locked holdings. Live HTTP wiring remains #41.
 
 ## Daml-to-HTTP mapping
 
@@ -714,10 +715,10 @@ this review; the regular sandbox on port 7575 was not used.
 | Topic | Current backend | Current frontend/mock | Mismatch or implication |
 | --- | --- | --- | --- |
 | Base route | Live canonical `/api/holdings` and `/api/trades` routes; legacy aliases remain | Mock mapping uses the same `/api/*` convention | Frontend can target the canonical paths |
-| Propose request | Official nested `bondLeg`/`cashLeg` shape plus flat compatibility fields | Mock state uses a `Trade` with nested `bondLeg` and `cashLeg`, all amounts as strings | Compatible for the supported fields; bearer auth and strict required fields remain |
+| Propose request | Official nested `bondLeg`/`cashLeg` shape plus flat compatibility fields | Form sends nested legs with string amounts and selected `bondHoldingId`; quantity is the whole holding | Shape aligned; the HTTP adapter and party-ID mapping remain #41 |
 | Propose response status | `PENDING_APPROVAL` from Canton-derived state | `PENDING_APPROVAL` | Status now matches |
-| Seller identity | Derived from `X-Dev-Party` in local mode | Mock fixture has `seller: BankA` | Replace the development header with bearer auth before production |
-| Holdings | Returns `contractId`, `instrument`, `issuer`, `owner`, `amount`, `locked` from Canton, filtered by Daml owner | Existing `Holding` type lacks `owner` | Add `owner` to the frontend type before live wiring; lock details remain a boolean only |
+| Seller identity | Derived from `X-Dev-Party` in local mode | Form uses selected bank; request body omits seller | Map selected bank to development identity for #41; bearer auth remains #50 |
+| Holdings | Returns `contractId`, `instrument`, `issuer`, `owner`, `amount`, `locked` from Canton, filtered by Daml owner | `Holding` now includes `owner`; fixtures, view filtering and proposal validation use it | Mock owners are aliases; full Daml IDs still need mapping in #41 |
 | Trade identifier | `tradeId` and opaque `proposalId` returned | `tradeId` and `proposalId` expected by the mock | Compatible for the canonical route |
 | Approve/reject/withdraw | Approve and reject are live; withdraw is not implemented | Mock supports all three actions | Add withdraw and audit handling before replacing the mock |
 | Authentication | Local `X-Dev-Party`; no bearer auth | Mock has a selected `Bank` value | Both are development-only; neither is production authentication |
@@ -751,8 +752,8 @@ The following points are intentionally not silently resolved by this document:
 6. The source of `tradeId`, `proposalId`, `createdAt` and `settledAt`.
 7. The exact `/api/setup` response and the safe development-only format for
    generated demo tokens.
-8. Whether the frontend error union will include `E_WRONG_ASSET` and
-   `E_ASSET_LOCKED`.
+8. Resolved by task #25: the frontend error union includes `E_WRONG_ASSET` and
+   `E_ASSET_LOCKED`, with user-facing messages.
 9. Which callers may read audit events, logs and fee estimates.
 10. Whether a replayed idempotent response returns `200`, `201`, or another
     status while setting `replayed: true`.

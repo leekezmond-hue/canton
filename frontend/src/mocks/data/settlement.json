@@ -1,40 +1,109 @@
 {
-  "defaultScenario": "pending",
-  "defaultBank": "BankB",
+  "defaultScenario": "ready",
+  "defaultBank": "BankA",
   "exampleActionTime": "2026-12-13T09:02:00Z",
   "scenarios": [
-    { "id": "pending", "label": "Pending approval", "buyerStartingCash": "500", "initialAction": null },
-    { "id": "settled", "label": "Settled", "buyerStartingCash": "500", "initialAction": "approve" },
-    { "id": "rejected", "label": "Rejected", "buyerStartingCash": "500", "initialAction": "reject" },
-    { "id": "insufficient", "label": "Insufficient cash", "buyerStartingCash": "400", "initialAction": "approve" },
-    { "id": "withdrawn", "label": "Withdrawn", "buyerStartingCash": "500", "initialAction": "withdraw" }
+    {
+      "id": "ready",
+      "label": "Ready to propose",
+      "buyerStartingCash": "500",
+      "initialAction": null
+    },
+    {
+      "id": "pending",
+      "label": "Pending approval",
+      "buyerStartingCash": "500",
+      "initialAction": null
+    },
+    {
+      "id": "multiple",
+      "label": "Multiple pending proposals",
+      "buyerStartingCash": "500",
+      "initialAction": null
+    },
+    {
+      "id": "settled",
+      "label": "Settled",
+      "buyerStartingCash": "500",
+      "initialAction": "approve"
+    },
+    {
+      "id": "rejected",
+      "label": "Rejected",
+      "buyerStartingCash": "500",
+      "initialAction": "reject"
+    },
+    {
+      "id": "insufficient",
+      "label": "Insufficient cash",
+      "buyerStartingCash": "400",
+      "initialAction": "approve"
+    },
+    {
+      "id": "withdrawn",
+      "label": "Withdrawn",
+      "buyerStartingCash": "500",
+      "initialAction": "withdraw"
+    }
   ],
   "seed": {
-    "trade": {
-      "tradeId": "TRADE-2026-12-001",
-      "seller": "BankA",
-      "buyer": "BankB",
-      "bondLeg": { "instrument": "MOCK-BOND", "issuer": "BondIssuer", "quantity": "100" },
-      "cashLeg": { "instrument": "MOCK-CASH", "issuer": "CashIssuer", "amount": "500" },
-      "unitPrice": "5",
-      "status": "PENDING_APPROVAL",
-      "proposalId": "mock-proposal-001",
-      "createdAt": "2026-12-13T09:00:00Z",
-      "settledAt": null
-    },
     "holdings": {
       "BankA": [
-        { "contractId": "mock-bond-a", "instrument": "MOCK-BOND", "issuer": "BondIssuer", "amount": "100", "locked": true },
-        { "contractId": "mock-cash-a", "instrument": "MOCK-CASH", "issuer": "CashIssuer", "amount": "0", "locked": false }
+        {
+          "contractId": "mock-bond-a",
+          "instrument": "MOCK-BOND",
+          "issuer": "BondIssuer",
+          "amount": "100",
+          "locked": true,
+          "owner": "BankA"
+        },
+        {
+          "contractId": "mock-cash-a",
+          "instrument": "MOCK-CASH",
+          "issuer": "CashIssuer",
+          "amount": "0",
+          "locked": false,
+          "owner": "BankA"
+        }
       ],
       "BankB": [
-        { "contractId": "mock-bond-b", "instrument": "MOCK-BOND", "issuer": "BondIssuer", "amount": "0", "locked": false },
-        { "contractId": "mock-cash-b", "instrument": "MOCK-CASH", "issuer": "CashIssuer", "amount": "500", "locked": false }
+        {
+          "contractId": "mock-bond-b",
+          "instrument": "MOCK-BOND",
+          "issuer": "BondIssuer",
+          "amount": "0",
+          "locked": false,
+          "owner": "BankB"
+        },
+        {
+          "contractId": "mock-cash-b",
+          "instrument": "MOCK-CASH",
+          "issuer": "CashIssuer",
+          "amount": "500",
+          "locked": false,
+          "owner": "BankB"
+        }
       ]
     },
     "auditEvents": [
-      { "id": "sample-1", "tradeId": "TRADE-2026-12-001", "actor": "BankA", "action": "PROPOSE", "outcome": "OK", "at": "2026-12-13T09:00:00Z", "detail": {} },
-      { "id": "sample-2", "tradeId": "TRADE-2026-12-001", "actor": "BankB", "action": "VIEW", "outcome": "OK", "at": "2026-12-13T09:01:00Z", "detail": {} }
+      {
+        "id": "sample-1",
+        "tradeId": "TRADE-2026-12-001",
+        "actor": "BankA",
+        "action": "PROPOSE",
+        "outcome": "OK",
+        "at": "2026-12-13T09:00:00Z",
+        "detail": {}
+      },
+      {
+        "id": "sample-2",
+        "tradeId": "TRADE-2026-12-001",
+        "actor": "BankB",
+        "action": "VIEW",
+        "outcome": "OK",
+        "at": "2026-12-13T09:01:00Z",
+        "detail": {}
+      }
     ],
     "feeEstimate": {
       "txCount": 2,
@@ -48,6 +117,49 @@
       "scope": "Illustrative estimate for a completed trade with two ledger transactions.",
       "assumptions": "Team-plan example: 20 KB per transaction, CC price $0.068514, zero app rewards, and the free traffic allowance already used. These are estimates, not measured fees. The local sandbox charges no fees."
     },
-    "lastError": null
-  }
+    "lastError": null,
+    "trades": [
+      {
+        "tradeId": "TRADE-2026-12-001",
+        "seller": "BankA",
+        "buyer": "BankB",
+        "bondLeg": {
+          "instrument": "MOCK-BOND",
+          "issuer": "BondIssuer",
+          "quantity": "100"
+        },
+        "cashLeg": {
+          "instrument": "MOCK-CASH",
+          "issuer": "CashIssuer",
+          "amount": "500"
+        },
+        "unitPrice": "5",
+        "status": "PENDING_APPROVAL",
+        "proposalId": "mock-proposal-001",
+        "createdAt": "2026-12-13T09:00:00Z",
+        "settledAt": null
+      }
+    ],
+    "selectedTradeId": "TRADE-2026-12-001",
+    "bondReservations": {
+      "TRADE-2026-12-001": "mock-bond-a"
+    },
+    "lastErrorTradeId": null
+  },
+  "pendingExamples": [
+    {
+      "tradeId": "TRADE-2026-12-002",
+      "bondHoldingId": "mock-bond-a-60",
+      "quantity": "60",
+      "cashAmount": "300",
+      "createdAt": "2026-12-17T09:00:00Z"
+    },
+    {
+      "tradeId": "TRADE-2026-12-003",
+      "bondHoldingId": "mock-bond-a-40",
+      "quantity": "40",
+      "cashAmount": "200",
+      "createdAt": "2026-12-17T09:01:00Z"
+    }
+  ]
 }

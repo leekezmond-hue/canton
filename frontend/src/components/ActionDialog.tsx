@@ -1,23 +1,32 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { formatAmount } from '../lib/amounts.ts'
-import type { Trade, TradeAction } from '../types.ts'
+import { createDecisionRequest } from '../lib/decision.ts'
+import { errorLabels } from '../lib/errors.ts'
+import { canAct } from '../lib/trades.ts'
+import type { ActionFeedback, Bank, DecisionRequest, Trade, TradeAction } from '../types.ts'
 import { bankName } from './Dashboard.tsx'
 
 const labels: Record<TradeAction, string> = {
   approve: 'Approve trade', reject: 'Reject trade', withdraw: 'Withdraw proposal',
 }
 
-export function ActionDialog({ action, trade, busy, onConfirm, onClose }: {
+export function ActionDialog({ action, trade, bank, busy, onConfirm, onClose }: {
   action: TradeAction
   trade: Trade
+  bank: Bank
   busy: boolean
-  onConfirm: (action: TradeAction, reason?: string) => Promise<void>
+  onConfirm: (command: DecisionRequest) => Promise<ActionFeedback | null>
   onClose: () => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
+  const errorPanel = useRef<HTMLDivElement>(null)
+  const submitting = useRef(false)
+  const [request] = useState(() => createDecisionRequest(trade.tradeId, action))
   const [reason, setReason] = useState('')
+  const [failure, setFailure] = useState<Extract<ActionFeedback, { ok: false }> | null>(null)
+  const permitted = canAct(trade, bank, action)
 
   useEffect(() => {
     const element = dialog.current
@@ -26,21 +35,35 @@ export function ActionDialog({ action, trade, busy, onConfirm, onClose }: {
     return () => element?.close()
   }, [])
 
+  function close() {
+    if (!busy && !submitting.current) onClose()
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (busy) return
-    await onConfirm(action, reason)
-    onClose()
-    requestAnimationFrame(() => document.getElementById('trade-status')?.focus())
+    if (busy || submitting.current || !permitted) return
+    submitting.current = true
+    try {
+      const result = await onConfirm(request.get(reason))
+      if (!result) return
+      request.finish(result)
+      if (result.ok) {
+        onClose()
+        requestAnimationFrame(() => document.getElementById('trade-status')?.focus())
+      } else {
+        setFailure(result)
+        requestAnimationFrame(() => errorPanel.current?.focus())
+      }
+    } finally { submitting.current = false }
   }
 
   return (
     <dialog ref={dialog} aria-labelledby="dialog-title" aria-describedby="dialog-description" onCancel={event => {
       event.preventDefault()
-      if (!busy) onClose()
+      close()
     }}>
       <form onSubmit={submit} className="dialog-body" aria-busy={busy}>
-        <span className="eyebrow dialog-eyebrow">Confirm action</span>
+        <span className="eyebrow dialog-eyebrow">Confirm action · {bankName(bank)}</span>
         <h2 id="dialog-title">{labels[action]}?</h2>
         <p id="dialog-description">
           {action === 'approve' ? 'Confirm the exchange below. Your holdings update only if the mock settlement succeeds.' :
@@ -48,18 +71,24 @@ export function ActionDialog({ action, trade, busy, onConfirm, onClose }: {
               'This cancels your proposal and makes your reserved bonds available again.'}
         </p>
         <div className="dialog-trade">
+          <span className="mono dialog-trade-id">{trade.tradeId}</span>
           <strong>{bankName(trade.seller)} → {bankName(trade.buyer)}</strong><br />
           {formatAmount(trade.bondLeg.quantity)} {trade.bondLeg.instrument} for {formatAmount(trade.cashLeg.amount)} {trade.cashLeg.instrument}
         </div>
         {action === 'reject' && <>
           <label className="reason-label" htmlFor="rejection-reason">Reason (optional)</label>
-          <textarea id="rejection-reason" value={reason} onChange={event => setReason(event.target.value)} maxLength={160} disabled={busy} placeholder="e.g. Trade terms not accepted" />
+          <textarea id="rejection-reason" value={reason} onChange={event => setReason(event.target.value)} maxLength={160} disabled={busy || failure?.retrySameRequest} placeholder="e.g. Trade terms not accepted" />
         </>}
+        {!permitted && <div className="error" role="alert">This action is unavailable for the selected bank or this trade is already closed.</div>}
+        {failure && <div ref={errorPanel} className="error" role="alert" tabIndex={-1}>
+          <strong>{failure.retrySameRequest ? 'Outcome not confirmed' : errorLabels[failure.error.errorCode]}</strong>
+          <p>{failure.error.message}</p><span className="error-code mono">{failure.error.errorCode}</span>
+        </div>}
         <p className="dialog-disclaimer">Simulated assets only. No live transaction will be sent.</p>
         <div className="dialog-actions">
-          <button ref={cancel} type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
-          <button type="submit" className={`btn ${action === 'approve' ? 'primary' : 'danger'}`} disabled={busy}>
-            {busy ? 'Processing…' : labels[action]}
+          <button ref={cancel} type="button" className="btn" onClick={close} disabled={busy}>{failure ? 'Close' : 'Cancel'}</button>
+          <button type="submit" className={`btn ${action === 'approve' ? 'primary' : 'danger'}`} disabled={busy || !permitted}>
+            {busy ? 'Processing…' : failure?.retrySameRequest ? 'Retry same request' : labels[action]}
           </button>
         </div>
       </form>

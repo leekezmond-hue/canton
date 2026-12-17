@@ -33,7 +33,7 @@ button:disabled {
 a {
   color:inherit;
 }
-button:focus-visible,a:focus-visible,select:focus-visible,summary:focus-visible,textarea:focus-visible {
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible,textarea:focus-visible {
   outline:3px solid #619eec;
   outline-offset:4px;
 }
@@ -437,6 +437,144 @@ button svg {
   color:#455f6c;
   margin-top:2px;
   font-size:12px;
+}
+.holdings-dashboard {
+  margin-bottom:28px;
+  scroll-margin-top:20px;
+}
+.holdings-heading {
+  align-items:flex-start;
+  flex-wrap:wrap;
+}
+.holdings-refresh {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:12px;
+}
+.holdings-refresh time {
+  font-variant-numeric:tabular-nums;
+  white-space:nowrap;
+}
+.holdings-dashboard .holdings {
+  margin-bottom:10px;
+}
+.holding-summary {
+  display:block;
+  min-width:0;
+}
+.holding-summary-heading {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:8px;
+}
+.holding-summary .asset-symbol {
+  flex:none;
+}
+.holding-record-count {
+  font-size:11px;
+  color:var(--muted);
+}
+.holding-issuer {
+  margin-top:9px;
+  color:var(--muted);
+  font-size:12px;
+  overflow-wrap:anywhere;
+}
+.holding-issuer span {
+  color:var(--ink);
+  margin-left:4px;
+}
+.holding-balances {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:14px;
+  margin:18px 0 0;
+}
+.holding-balances dt {
+  font-size:12px;
+  color:var(--muted);
+}
+.holding-balances dd {
+  margin:3px 0 0;
+  font-size:20px;
+  font-weight:600;
+  overflow-wrap:anywhere;
+}
+.holding-balances .holding-value {
+  font-size:32px;
+}
+.holding-total {
+  grid-column:1 / -1;
+  padding-bottom:14px;
+  border-bottom:1px solid var(--line);
+}
+.available-amount {
+  color:var(--green);
+}
+.reserved-amount {
+  color:#805b12;
+}
+.holdings-note {
+  margin-top:6px;
+  color:var(--muted);
+  font-size:12px;
+}
+.holdings-update {
+  margin-bottom:10px;
+  color:var(--muted);
+  font-size:12px;
+}
+.holdings-unavailable {
+  padding:22px;
+}
+.holdings-unavailable p {
+  margin-top:6px;
+  color:var(--muted);
+}
+.holding-details {
+  margin-top:14px;
+}
+.holding-details summary {
+  padding:14px 20px;
+  font-size:13px;
+  font-weight:600;
+}
+.holding-details summary span {
+  color:var(--muted);
+  font-weight:400;
+}
+.holding-details .table-wrap:focus-visible {
+  outline:3px solid #619eec;
+  outline-offset:-3px;
+}
+.holdings-table {
+  min-width:700px;
+}
+.holdings-table td {
+  vertical-align:top;
+}
+.holding-detail-text {
+  display:block;
+  max-width:230px;
+  min-width:100px;
+  white-space:normal;
+  overflow-wrap:anywhere;
+  color:var(--muted);
+}
+.holding-availability {
+  display:inline-block;
+  padding:3px 7px;
+  border-radius:4px;
+  background:#edf6f1;
+  color:#356252;
+  font-size:11px;
+}
+.holding-availability.locked {
+  background:#fff3d9;
+  color:#805b12;
 }
 .dashboard-grid {
   display:grid;
@@ -987,6 +1125,164 @@ textarea {
 .reset-button {
   padding:6px 10px;
 }
+.heading-actions {
+  display:flex;
+  align-items:flex-end;
+  flex-wrap:wrap;
+  gap:14px;
+}
+.pending-panel {
+  margin-bottom:24px;
+  overflow:hidden;
+}
+.pending-heading {
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:16px;
+  padding:20px 22px;
+  border-bottom:1px solid var(--line);
+}
+.pending-heading p {
+  font-size:12px;
+  color:var(--muted);
+  margin-top:5px;
+}
+.pending-count {
+  display:inline-block;
+  min-width:24px;
+  margin-left:6px;
+  padding:1px 7px;
+  border-radius:5px;
+  font-size:12px;
+  text-align:center;
+  color:var(--green);
+  background:#eaf6f0;
+}
+.pending-table {
+  min-width:650px;
+}
+.pending-table tbody th {
+  text-align:left;
+  text-transform:none;
+  letter-spacing:normal;
+  font-weight:500;
+  background:transparent;
+  border-bottom:1px solid var(--line);
+}
+.pending-id {
+  display:block;
+  max-width:250px;
+}
+.pending-parties,.pending-table small {
+  display:block;
+  margin-top:4px;
+  color:var(--muted);
+  font-size:11px;
+}
+.pending-table .selected-trade {
+  background:#f0f8f5;
+}
+.pending-table [aria-current="true"] {
+  color:var(--green);
+  border-color:#9cc7b9;
+}
+.pending-panel .empty-state p {
+  margin-top:6px;
+}
+.dialog-trade-id {
+  display:block;
+  margin-bottom:8px;
+}
+.empty-trade > p {
+  color:var(--muted);
+  margin:10px 0 18px;
+}
+.empty-trade .eyebrow {
+  display:block;
+  color:var(--green);
+  margin-bottom:8px;
+}
+.success-notice {
+  background:#eaf6f0;
+  color:#145740;
+  border:1px solid #bcdccc;
+  border-radius:6px;
+  padding:12px 16px;
+  margin-bottom:20px;
+}
+.proposal-dialog {
+  width:min(560px,calc(100% - 32px));
+  max-height:calc(100dvh - 32px);
+  overflow:auto;
+}
+.proposal-fields {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  gap:18px 16px;
+  margin-top:22px;
+}
+.form-field {
+  display:flex;
+  flex-direction:column;
+  min-width:0;
+  gap:6px;
+}
+.form-field-wide {
+  grid-column:1 / -1;
+}
+.form-field label {
+  font-size:12px;
+  font-weight:650;
+}
+.form-field input,.form-field select {
+  width:100%;
+  min-width:0;
+  padding:10px;
+  border:1px solid #cbd8df;
+  border-radius:6px;
+  background:#fff;
+  color:var(--ink);
+  font-size:13px;
+}
+.form-field input[readonly] {
+  background:#f4f7f8;
+  color:var(--muted);
+}
+.form-field [aria-invalid="true"] {
+  border-color:#ab4636;
+}
+.form-field small {
+  color:var(--muted);
+  line-height:1.5;
+}
+.field-error {
+  color:#9b4433;
+  font-size:12px;
+}
+.field-error:empty {
+  display:none;
+}
+.proposal-summary {
+  display:flex;
+  justify-content:space-between;
+  gap:12px;
+  padding:14px;
+  margin-top:20px;
+  border-radius:6px;
+  background:#f4f7f8;
+  font-size:12px;
+}
+.proposal-summary strong {
+  text-align:right;
+  overflow-wrap:anywhere;
+  min-width:0;
+}
+@media(max-width:480px) {
+  .proposal-fields { grid-template-columns:minmax(0,1fr); }
+  .proposal-dialog .dialog-body { padding:20px; }
+  .heading-actions { width:100%; }
+}
 @media(min-width:1500px) {
   .content {
     padding-top:38px;
@@ -1129,6 +1425,7 @@ textarea {
   .holdings {
     gap:10px;
     margin-bottom:18px;
+    grid-template-columns:minmax(0,1fr);
   }
   .issuer {
     display:none;

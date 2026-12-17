@@ -1,13 +1,14 @@
 export type Bank = 'BankA' | 'BankB'
 export type TradeStatus = 'PENDING_APPROVAL' | 'SETTLED' | 'REJECTED' | 'WITHDRAWN'
 export type TradeAction = 'approve' | 'reject' | 'withdraw'
-export type ScenarioId = 'pending' | 'settled' | 'rejected' | 'insufficient' | 'withdrawn'
-export type ErrorCode = 'E_INSUFFICIENT_FUNDS' | 'E_UNAUTHORIZED' | 'E_TRADE_NOT_PENDING' | 'E_DUPLICATE_REQUEST' | 'E_LEDGER_ERROR'
+export type ScenarioId = 'ready' | 'pending' | 'multiple' | 'settled' | 'rejected' | 'insufficient' | 'withdrawn'
+export type ErrorCode = 'E_INSUFFICIENT_FUNDS' | 'E_UNAUTHORIZED' | 'E_TRADE_NOT_PENDING' | 'E_DUPLICATE_REQUEST' | 'E_LEDGER_ERROR' | 'E_WRONG_ASSET' | 'E_ASSET_LOCKED'
 
 export interface Holding {
   contractId: string
   instrument: 'MOCK-BOND' | 'MOCK-CASH'
   issuer: string
+  owner: string
   amount: string
   locked: boolean
 }
@@ -62,11 +63,14 @@ export interface Scenario {
 }
 
 export interface MockState {
-  trade: Trade
+  trades: Trade[]
+  selectedTradeId: string | null
+  bondReservations: Record<string, string>
   holdings: Record<Bank, Holding[]>
   auditEvents: AuditEvent[]
   feeEstimate: FeeEstimate
   lastError: ApiError | null
+  lastErrorTradeId: string | null
 }
 
 export interface MockFixture {
@@ -74,6 +78,7 @@ export interface MockFixture {
   defaultBank: Bank
   exampleActionTime: string
   scenarios: Scenario[]
+  pendingExamples: { tradeId: string; bondHoldingId: string; quantity: string; cashAmount: string; createdAt: string }[]
   seed: MockState
 }
 
@@ -81,7 +86,8 @@ export interface MockFixture {
 export interface DashboardData {
   bank: Bank
   holdings: Holding[]
-  trade: Trade
+  trade: Trade | null
+  pendingTrades: Trade[]
   auditEvents: AuditEvent[]
   feeEstimate: FeeEstimate
   lastError: ApiError | null
@@ -99,7 +105,32 @@ export type ActionResult =
   | { ok: true; tradeId: string; status: TradeStatus; replayed: boolean }
   | { ok: false; error: ApiError }
 
+// A transport failure has an unknown outcome; retry with the original key.
+export type ActionFeedback = ActionResult & { retrySameRequest?: boolean }
+export type DecisionRequest = Omit<ActionCommand, 'bank'>
+
+// Matches the implemented POST /api/trades request. Seller comes from identity,
+// not from this body. bondHoldingId selects a whole holding in the current API.
+export interface ProposalRequest {
+  tradeId?: string
+  buyer: Bank
+  bondHoldingId: string
+  bondLeg: { instrument: 'MOCK-BOND'; issuer: string; quantity: string }
+  cashLeg: { instrument: 'MOCK-CASH'; issuer: string; amount: string }
+}
+
+export interface ProposalCommand {
+  bank: Bank
+  requestId: string
+  request: ProposalRequest
+}
+
+export type ProposalResult =
+  | { ok: true; trade: Trade; replayed: boolean }
+  | { ok: false; error: ApiError }
+
 export interface DashboardApi {
-  load(bank: Bank, signal?: AbortSignal): Promise<DashboardData>
+  load(bank: Bank, signal?: AbortSignal, tradeId?: string | null): Promise<DashboardData>
   act(command: ActionCommand, signal?: AbortSignal): Promise<ActionResult>
+  propose(command: ProposalCommand, signal?: AbortSignal): Promise<ProposalResult>
 }

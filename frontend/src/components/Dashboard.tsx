@@ -1,5 +1,7 @@
-import { formatAmount } from '../lib/amounts.ts'
-import type { AuditEvent, Bank, DashboardData, FeeEstimate, Holding, TradeAction, TradeStatus } from '../types.ts'
+import { formatAmount, pricePerUnit } from '../lib/amounts.ts'
+import { errorLabels } from '../lib/errors.ts'
+import { canAct } from '../lib/trades.ts'
+import type { AuditEvent, Bank, DashboardData, FeeEstimate, TradeAction, TradeStatus } from '../types.ts'
 import { Icon } from './Icon.tsx'
 
 export const bankName = (bank: Bank) => bank === 'BankA' ? 'Bank A' : 'Bank B'
@@ -25,39 +27,10 @@ export function BankSelector({ bank, disabled, onChange }: { bank: Bank; disable
   )
 }
 
-export function HoldingsCards({ bank, holdings }: { bank: Bank; holdings: Holding[] }) {
-  return (
-    <section aria-labelledby="holdings-title">
-      <div className="section-label">
-        <h2 id="holdings-title">Your holdings · {bankName(bank)}</h2>
-        <p>Simulated assets</p>
-      </div>
-      <div className="holdings">
-        {holdings.map(holding => (
-          <article className="holding-card" key={holding.contractId}>
-            <div>
-              <h3 className="asset-heading">
-                <span aria-hidden="true" className={`asset-symbol ${holding.instrument === 'MOCK-CASH' ? 'cash' : ''}`}>
-                  {holding.instrument === 'MOCK-CASH' ? '$' : 'B'}
-                </span>
-                {holding.instrument}
-              </h3>
-              <p className="holding-value number">{formatAmount(holding.amount)}</p>
-              <div className="holding-bottom">
-                <span>{holding.locked ? '0' : formatAmount(holding.amount)} available</span>
-                {holding.locked && <span className="reserved">{formatAmount(holding.amount)} reserved</span>}
-              </div>
-            </div>
-            <p className="issuer">Issued by<span>{holding.issuer}</span></p>
-          </article>
-        ))}
-      </div>
-    </section>
-  )
-}
-
 export function TradeCard({ data, busy, onAction }: { data: DashboardData; busy: boolean; onAction: (action: TradeAction) => void }) {
   const { trade, bank, lastError } = data
+  if (!trade) return null
+  const unitPrice = pricePerUnit(trade.cashLeg.amount, trade.bondLeg.quantity)
   const pending = trade.status === 'PENDING_APPROVAL'
   const buyer = bank === trade.buyer
   return (
@@ -81,14 +54,14 @@ export function TradeCard({ data, busy, onAction }: { data: DashboardData; busy:
           </div>
         </div>
         <dl className="trade-facts">
-          <div><dt>Price per bond</dt><dd>{formatAmount(trade.unitPrice)} MOCK-CASH</dd></div>
+          <div><dt>Price per bond</dt><dd>{unitPrice.approximate ? '≈ ' : ''}{formatAmount(unitPrice.amount)} MOCK-CASH</dd></div>
           <div><dt>Settlement method</dt><dd>Delivery versus payment</dd></div>
         </dl>
         <p className="atomic-note"><Icon name="shield" />Both assets move together, or neither moves.</p>
         {lastError && (
           <div className="error" role="alert">
             <strong>Action failed · {trade.status === 'PENDING_APPROVAL' ? 'trade still pending' : statusLabels[trade.status].toLowerCase()}</strong>
-            <p>{lastError.message}</p><span className="error-code mono">{lastError.errorCode}</span>
+            <p>{errorLabels[lastError.errorCode]} {lastError.message}</p><span className="error-code mono">{lastError.errorCode}</span>
           </div>
         )}
       </div>
@@ -97,9 +70,9 @@ export function TradeCard({ data, busy, onAction }: { data: DashboardData; busy:
           <p className="action-hint">{buyer ? 'Review the terms before making a decision.' : 'Waiting for Bank B. You can withdraw this proposal.'}</p>
           <div className="actions">
             {buyer ? <>
-              <button type="button" className="btn danger" disabled={busy} onClick={() => onAction('reject')}>Reject</button>
-              <button type="button" className="btn primary" disabled={busy} onClick={() => onAction('approve')}>Approve trade</button>
-            </> : <button type="button" className="btn" disabled={busy} onClick={() => onAction('withdraw')}>Withdraw proposal</button>}
+              <button type="button" className="btn danger" disabled={busy || !canAct(trade, bank, 'reject')} onClick={() => onAction('reject')}>Reject</button>
+              <button type="button" className="btn primary" disabled={busy || !canAct(trade, bank, 'approve')} onClick={() => onAction('approve')}>Approve trade</button>
+            </> : <button type="button" className="btn" disabled={busy || !canAct(trade, bank, 'withdraw')} onClick={() => onAction('withdraw')}>Withdraw proposal</button>}
           </div>
         </> : <p className="terminal-note"><Icon name="shield" />
           {trade.status === 'SETTLED' ? 'Settlement complete. Your holdings have been updated.' : 'Proposal closed. The seller’s bonds are available again.'}
@@ -111,6 +84,7 @@ export function TradeCard({ data, busy, onAction }: { data: DashboardData; busy:
 
 export function SettlementProgress({ data }: { data: DashboardData }) {
   const { trade, lastError, auditEvents } = data
+  if (!trade) return <section className="panel panel-inner" aria-labelledby="progress-title"><h2 id="progress-title">Settlement progress</h2><p className="fee-intro">Create a proposal to begin. The seller’s bonds will be reserved while the buyer reviews it.</p></section>
   const pending = trade.status === 'PENDING_APPROVAL'
   const settled = trade.status === 'SETTLED'
   const reason = auditEvents.findLast(event => event.action === 'REJECT' && event.outcome === 'OK')?.detail.reason
