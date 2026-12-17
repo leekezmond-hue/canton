@@ -89,6 +89,13 @@ test_authorised_issuance = script do
       lockedFor = None
       observers = []
 
+  submitMustFail parties.bankA do
+    createCmd CashHolding with
+      issuer = parties.cashIssuer
+      owner = parties.bankB
+      instrument = "MOCK-CASH"
+      quantity = 500.0
+
 -- 3. Proposing consumes the original bond and creates a buyer-visible,
 -- locked bond plus a TradeProposal. This is the reservation step.
 test_propose_trade = script do
@@ -193,3 +200,40 @@ test_consumed_proposal_cannot_be_exercised_again = script do
   submitMustFail parties.bankB do
     exerciseCmd proposalCid Accept with
       cashHolding = cashCid
+
+-- 9. The seller can withdraw a pending proposal.  Withdrawal consumes the
+-- proposal, unlocks the bond for BankA and leaves BankB's cash untouched.
+test_seller_withdraws_pending_proposal = script do
+  parties <- allocateTestParties
+  (bondCid, cashCid) <- issueInitialHoldings parties 500.0
+  proposalCid <- proposeTrade parties bondCid "withdraw-test"
+
+  Some proposal <- queryContractId parties.bankA proposalCid
+  unlockedBondCid <- submit parties.bankA do
+    exerciseCmd proposalCid Withdraw
+
+  None <- queryContractId parties.bankA proposalCid
+  Some unlockedBond <- queryContractId parties.bankA unlockedBondCid
+  Some unchangedCash <- queryContractId parties.bankB cashCid
+  assert (unlockedBond.owner == parties.bankA)
+  assert (unlockedBond.lockedFor == None)
+  assert (unchangedCash.owner == parties.bankB)
+  assert (unchangedCash.quantity == 500.0)
+  None <- queryContractId parties.bankA bondCid
+  return ()
+
+-- 10. A locked bond is already reserved by the first proposal.  A second
+-- proposal attempt against that replacement must fail with E_ASSET_LOCKED.
+test_locked_bond_cannot_be_proposed_again = script do
+  parties <- allocateTestParties
+  (bondCid, _) <- issueInitialHoldings parties 500.0
+  proposalCid <- proposeTrade parties bondCid "locked-reuse-test"
+
+  Some proposal <- queryContractId parties.bankA proposalCid
+  submitMustFail parties.bankA do
+    exerciseCmd proposal.bondHolding ProposeTrade with
+      buyer = parties.bankB
+      cashIssuer = parties.cashIssuer
+      cashInstrument = "MOCK-CASH"
+      cashAmount = 500.0
+      tradeId = "second-proposal-test"
