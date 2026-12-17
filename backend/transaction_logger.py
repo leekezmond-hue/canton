@@ -8,7 +8,8 @@ Requests the backend refuses before submitting (F2 and F6 through the API,
 F4, F5) never reach the ledger and get an ``audit_events`` row only.
 
 ``build_entry`` does the same without a database, for tests and previews.
-The API does not call this module yet; #43 connects it.
+``backend/recording.py`` calls ``log_command`` for each command the API
+submits.
 """
 
 from __future__ import annotations

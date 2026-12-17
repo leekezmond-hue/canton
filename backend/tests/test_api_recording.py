@@ -1,0 +1,271 @@
+"""The API records each state-changing request in PostgreSQL (#43).
+
+The tests marked ``database`` run the routes against the fake ledger from
+test_api.py and a test schema (see conftest.py), then read back the trades,
+audit_events and transaction_log rows. They run only when TEST_DATABASE_URL
+is set. The last two tests need no database.
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import Any, Iterator, Optional
+
+from fastapi.testclient import TestClient
+import psycopg
+import pytest
+
+from backend import main
+from backend.canton_client import CantonClientError
+from backend.db import list_audit_events, list_trades, list_transaction_log
+from backend.tests.test_api import A, B, BOND_ISSUER, CASH_ISSUER, FakeLedger, FakeSettings, propose
+
+
+class ReplyingLedger(FakeLedger):
+    """FakeLedger that answers like Canton's submit-and-wait-for-transaction.
+
+    A committed command returns its transaction with an update id and offset,
+    and a failed Daml assertion comes back as an HTTP 400 error that names the
+    code. ``fail_next`` makes the next command fail with that error instead.
+    """
+
+    def __init__(self, cash_quantity: str = "500.0000000000") -> None:
+        super().__init__(cash_quantity)
+        self.fail_next: Optional[CantonClientError] = None
+
+    def exercise(self, template_name: str, contract_id: str, choice: str, argument: dict[str, Any], **options: Any) -> dict[str, Any]:
+        if self.fail_next is not None:
+            error, self.fail_next = self.fail_next, None
+            raise error
+        try:
+            super().exercise(template_name, contract_id, choice, argument, **options)
+        except CantonClientError as exc:
+            raise CantonClientError(f"Canton returned HTTP 400: {exc}", status_code=400, code="DAML_INTERPRETATION_ERROR") from exc
+        offset = len(self.transactions)
+        transaction = self.transactions[-1]
+        return {"transaction": {
+            "updateId": f"update-{offset}",
+            "commandId": options["command_id"],
+            "offset": offset,
+            "synchronizerId": "sync::test",
+            "effectiveAt": transaction["effectiveAt"],
+            "events": transaction["events"],
+        }}
+
+
+@pytest.fixture
+def ledger(request) -> ReplyingLedger:
+    return ReplyingLedger(getattr(request, "param", "500.0000000000"))
+
+
+@pytest.fixture
+def api(db, ledger, monkeypatch) -> Iterator[TestClient]:
+    monkeypatch.setenv("DATABASE_URL", db.pool.conninfo)  # the API opens its own pool on the test schema
+    monkeypatch.setattr(main, "settings", FakeSettings())
+    main.app.state.canton_client = ledger
+    main.app.state.idempotency = main.IdempotencyStore()
+    with TestClient(main.app) as client:
+        yield client
+
+
+def post(api: TestClient, path: str, party: Optional[str], key: Optional[str], body: Optional[dict[str, Any]] = None) -> Any:
+    headers = {name: value for name, value in (("X-Dev-Party", party), ("Idempotency-Key", key)) if value is not None}
+    return api.post(path, headers=headers, json=body or {})
+
+
+def stored(db) -> tuple[list[Any], list[Any], list[Any]]:
+    with db.transaction() as conn:
+        return list_trades(conn), list_transaction_log(conn), list_audit_events(conn)
+
+
+def audit_summary(events: list[Any]) -> list[tuple[str, str, Optional[str], str, Optional[int]]]:
+    return [(event.actor, event.action, event.trade_id, event.outcome, event.http_status) for event in events]
+
+
+@pytest.mark.database
+def test_a_settled_trade_is_recorded_from_the_ledger_replies(api, db):
+    propose(api, "happy")
+    assert post(api, "/api/trades/happy/approve", "BankB", "approve-happy").status_code == 200
+
+    trades, log, audit = stored(db)
+    [trade] = trades
+    assert (trade.trade_id, trade.seller, trade.buyer, trade.status) == ("happy", A, B, "SETTLED")
+    assert (trade.bond_issuer, trade.cash_issuer, trade.quantity, trade.price) == (BOND_ISSUER, CASH_ISSUER, Decimal(100), Decimal(500))
+    assert trade.proposal_cid == "proposal-happy"
+    assert trade.settle_update_id == "update-2"  # the Accept transaction
+    assert trade.settled_at == datetime(2026, 12, 15, 0, 0, 2, tzinfo=timezone.utc)  # its effectiveAt
+
+    assert [(row.step, row.outcome, row.update_id, row.ledger_offset) for row in log] == [
+        ("PROPOSE", "COMMITTED", "update-1", 1),
+        ("APPROVE", "COMMITTED", "update-2", 2),
+    ]
+    assert [row.notional for row in log] == [Decimal(0), Decimal(500)]
+    assert {row.currency for row in log} == {"MOCK-CASH"}
+    assert [row.command_id for row in log] == [main.command_id("propose-happy"), main.command_id("approve-happy")]
+    assert log[1].synchronizer_id == "sync::test"
+    assert log[1].est_fee_usd > 0
+
+    assert audit_summary(audit) == [(A, "PROPOSE", "happy", "OK", 200), (B, "APPROVE", "happy", "OK", 200)]
+    assert [event.idempotency_key for event in audit] == ["propose-happy", "approve-happy"]
+    assert audit[1].detail["commandId"] == main.command_id("approve-happy")
+
+
+@pytest.mark.database
+def test_a_rejection_closes_the_trade(api, db):  # F1
+    propose(api, "f1")
+    assert post(api, "/api/trades/f1/reject", "BankB", "reject-f1", {"reason": "Terms not accepted"}).status_code == 200
+
+    trades, log, audit = stored(db)
+    assert [(trade.status, trade.settle_update_id, trade.settled_at) for trade in trades] == [("REJECTED", None, None)]
+    assert [(row.step, row.outcome, row.notional) for row in log] == [
+        ("PROPOSE", "COMMITTED", Decimal(0)),
+        ("REJECT", "COMMITTED", Decimal(0)),
+    ]
+    assert audit_summary(audit)[-1] == (B, "REJECT", "f1", "OK", 200)
+    assert audit[-1].detail["request"] == {"reason": "Terms not accepted"}
+
+
+@pytest.mark.database
+@pytest.mark.parametrize("ledger", ["400.0000000000"], indirect=True)
+@pytest.mark.parametrize(
+    "party, key, status, code, actor",
+    [
+        ("BankB", "approve", 422, "E_INSUFFICIENT_FUNDS", B),  # F2: the API finds no cash holding large enough
+        ("BankA", "approve", 403, "E_UNAUTHORIZED", A),  # F4: the seller tries to approve
+        ("BankB", None, 400, "E_DUPLICATE_REQUEST", B),  # no Idempotency-Key
+        (None, "approve", 401, "E_UNAUTHORIZED", "anonymous"),  # no X-Dev-Party
+        ("BankC", "approve", 403, "E_UNAUTHORIZED", "anonymous"),  # X-Dev-Party names no bank
+    ],
+)
+def test_a_request_refused_before_the_ledger_gets_an_audit_row_only(api, db, ledger, party, key, status, code, actor):
+    propose(api, "refused")
+    response = post(api, "/api/trades/refused/approve", party, key)
+    assert (response.status_code, response.json()["errorCode"]) == (status, code)
+    assert ("TradeProposal", "Accept") not in ledger.exercise_calls
+
+    trades, log, audit = stored(db)
+    assert [trade.status for trade in trades] == ["PENDING_APPROVAL"]
+    assert [row.step for row in log] == ["PROPOSE"]
+    assert audit_summary(audit)[-1] == (actor, "APPROVE", "refused", code, status)
+    assert audit[-1].detail["message"] == response.json()["message"]
+    assert "commandId" not in audit[-1].detail
+    if party == "BankC":
+        assert audit[-1].detail["devParty"] == "BankC"
+
+
+@pytest.mark.database
+def test_a_second_proposal_of_reserved_bonds_gets_an_audit_row_only(api, db):  # F6 through the API
+    propose(api, "f6-first")
+    response = post(api, "/api/trades", "BankA", "propose-f6-second", {"buyer": "BankB", "bonds": "100", "cash": "500", "tradeId": "f6-second"})
+    assert (response.status_code, response.json()["errorCode"]) == (422, "E_WRONG_ASSET")
+
+    trades, log, audit = stored(db)
+    assert [trade.trade_id for trade in trades] == ["f6-first"]
+    assert [row.trade_id for row in log] == ["f6-first"]
+    assert audit_summary(audit)[-1] == (A, "PROPOSE", "f6-second", "E_WRONG_ASSET", 422)
+
+
+@pytest.mark.database
+@pytest.mark.parametrize("ledger", ["400.0000000000"], indirect=True)
+def test_a_command_the_ledger_refuses_is_logged_with_no_traffic(api, db):  # F2 on the ledger
+    propose(api, "f2")
+    response = post(api, "/api/trades/f2/approve", "BankB", "approve-f2", {"cashHoldingId": "cash-1"})
+    assert (response.status_code, response.json()["errorCode"]) == (422, "E_INSUFFICIENT_FUNDS")
+
+    trades, log, audit = stored(db)
+    assert [trade.status for trade in trades] == ["PENDING_APPROVAL"]
+    rejected = log[-1]
+    assert (rejected.step, rejected.outcome, rejected.error_code) == ("APPROVE", "REJECTED", "E_INSUFFICIENT_FUNDS")
+    assert (rejected.update_id, rejected.notional, rejected.est_traffic_bytes, rejected.est_fee_usd) == (None, Decimal(0), 0, Decimal(0))
+    assert rejected.command_id == main.command_id("approve-f2")
+    assert audit_summary(audit)[-1] == (B, "APPROVE", "f2", "E_INSUFFICIENT_FUNDS", 422)
+    assert audit[-1].detail["commandId"] == rejected.command_id
+
+
+@pytest.mark.database
+def test_a_timeout_gets_an_audit_row_but_no_log_row(api, db, ledger):
+    propose(api, "timeout")
+    ledger.fail_next = CantonClientError("Canton request timed out")  # it may still have committed
+    response = post(api, "/api/trades/timeout/approve", "BankB", "approve-timeout")
+    assert (response.status_code, response.json()["errorCode"]) == (502, "E_LEDGER_ERROR")
+
+    trades, log, audit = stored(db)
+    assert [trade.status for trade in trades] == ["PENDING_APPROVAL"]
+    assert [row.step for row in log] == ["PROPOSE"]
+    assert audit_summary(audit)[-1] == (B, "APPROVE", "timeout", "E_LEDGER_ERROR", 502)
+
+
+@pytest.mark.database
+def test_a_replay_and_a_reused_key_are_audited_without_a_second_command(api, db):  # F5
+    propose(api, "f5")
+    first = post(api, "/api/trades/f5/approve", "BankB", "approve-f5")
+    retry = post(api, "/api/trades/f5/approve", "BankB", "approve-f5")
+    reused = post(api, "/api/trades/f5/reject", "BankB", "approve-f5")
+    assert (first.status_code, retry.status_code, reused.status_code) == (200, 200, 409)
+    assert retry.json()["replayed"] is True
+
+    _, log, audit = stored(db)
+    assert [row.step for row in log] == ["PROPOSE", "APPROVE"]
+    assert audit_summary(audit)[1:] == [
+        (B, "APPROVE", "f5", "OK", 200),
+        (B, "APPROVE", "f5", "OK", 200),
+        (B, "REJECT", "f5", "E_DUPLICATE_REQUEST", 409),
+    ]
+    assert audit[2].detail["replayed"] is True
+
+
+@pytest.mark.database
+def test_a_replayed_proposal_is_audited_with_the_generated_trade_id(api, db):
+    body = {"buyer": "BankB", "bonds": "100", "cash": "500"}  # no tradeId, so the backend makes one
+    first = post(api, "/api/trades", "BankA", "propose-generated", body)
+    retry = post(api, "/api/trades", "BankA", "propose-generated", body)
+    trade_id = first.json()["tradeId"]
+    assert retry.json() == {**first.json(), "replayed": True}
+
+    trades, _, audit = stored(db)
+    assert [trade.trade_id for trade in trades] == [trade_id]
+    assert [(event.trade_id, event.detail.get("replayed")) for event in audit] == [(trade_id, None), (trade_id, True)]
+
+
+@pytest.mark.database
+def test_closing_a_trade_proposed_while_recording_was_off_adds_its_row(api, db):
+    database, main.app.state.database = main.app.state.database, None
+    propose(api, "unrecorded")
+    main.app.state.database = database
+    assert post(api, "/api/trades/unrecorded/approve", "BankB", "approve-unrecorded").status_code == 200
+
+    trades, log, _ = stored(db)
+    assert [(trade.trade_id, trade.status, trade.settle_update_id) for trade in trades] == [("unrecorded", "SETTLED", "update-2")]
+    assert [row.step for row in log] == ["APPROVE"]
+
+
+@contextmanager
+def no_api_database(monkeypatch) -> Iterator[TestClient]:
+    monkeypatch.setattr(main, "settings", FakeSettings())
+    main.app.state.canton_client = ReplyingLedger()
+    main.app.state.idempotency = main.IdempotencyStore()
+    with TestClient(main.app) as client:
+        yield client
+
+
+def test_without_database_url_the_api_runs_and_records_nothing(monkeypatch):
+    with no_api_database(monkeypatch) as client:
+        assert main.app.state.database is None
+        assert propose(client, "no-database").json()["status"] == "PENDING_APPROVAL"
+
+
+def test_a_failed_write_is_logged_and_the_ledger_result_still_returned(monkeypatch, caplog):
+    class BrokenDatabase:
+        @contextmanager
+        def transaction(self) -> Iterator[None]:
+            raise psycopg.OperationalError("connection refused")
+            yield  # pragma: no cover
+
+    with no_api_database(monkeypatch) as client:
+        main.app.state.database = BrokenDatabase()
+        response = propose(client, "broken-database")
+
+    assert response.json()["status"] == "PENDING_APPROVAL"
+    assert "Could not record the PROPOSE request (outcome OK, trade broken-database)" in caplog.text
