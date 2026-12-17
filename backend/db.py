@@ -65,14 +65,8 @@ RowModel = TypeVar("RowModel", bound=BaseModel)
 class Database:
     """A connection pool. Each ``transaction()`` block commits on success and rolls back on an error."""
 
-    def __init__(self, conninfo: str, *, min_size: int = 1, max_size: int = 5) -> None:
-        self.pool = ConnectionPool(
-            conninfo,
-            min_size=min_size,
-            max_size=max_size,
-            kwargs={"row_factory": dict_row},
-            open=True,
-        )
+    def __init__(self, conninfo: str) -> None:
+        self.pool = ConnectionPool(conninfo, min_size=1, max_size=5, kwargs={"row_factory": dict_row}, open=True)
 
     @classmethod
     def from_env(cls) -> "Database":
