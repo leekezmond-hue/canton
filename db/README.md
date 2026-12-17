@@ -49,6 +49,30 @@ The commands on this page use the default user and database name from `.env.exam
 
 Party columns hold full Canton party ids such as `BankA::1220...`, and `trades.settled_at` is the `effectiveAt` of the `Accept` transaction. The comments in `001_initial_schema.sql` were written before the backend existed and assume short names and a `SettlementRecord` template. `003_column_comments.sql` stores the corrected descriptions in the database, so `\d+ trades` shows them.
 
+## Use from Python
+
+`backend/db_models.py` defines a Pydantic model for each table's rows: a `New...` model for what the backend writes, and a model for the stored row with the ids and timestamps the database adds. The models repeat the simple checks from the migrations, so a bad value fails in Python with a readable message; the database stays the final guard.
+
+`backend/db.py` opens a psycopg connection pool from `DATABASE_URL` and has one function per read or write. Each write takes an open connection, so the writes that follow one ledger result commit together or not at all:
+
+```python
+from backend.db import Database, insert_audit_event, update_trade_status
+from backend.db_models import NewAuditEvent
+
+database = Database.from_env()   # reads DATABASE_URL
+with database.transaction() as conn:
+    update_trade_status(conn, trade_id, "SETTLED", settle_update_id=update_id, settled_at=effective_at)
+    insert_audit_event(conn, NewAuditEvent(actor=buyer, action="APPROVE", trade_id=trade_id, outcome="OK", http_status=200))
+```
+
+`DATABASE_URL` uses the values from `.env`, for example `postgresql://canton:<password>@127.0.0.1:5432/canton`. The backend does not load `.env` itself, so set the variable in the shell. The API does not use this module yet; #43 connects it.
+
+The PostgreSQL tests in `backend/tests/test_db.py` run only when `TEST_DATABASE_URL` is set. Each run creates its own schema, applies every migration to it and drops it afterwards, so pointing it at the Compose database leaves your tables and data alone:
+
+```bash
+TEST_DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/pytest -q -m database
+```
+
 ## Migrations
 
 Files in `db/migrations/` run in name order, once, when the `pgdata` volume is first created. A new migration does not run on a database that already exists. If your database was created before `002` and `003` were merged, either apply them by hand, in order:

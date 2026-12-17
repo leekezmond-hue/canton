@@ -92,7 +92,7 @@ Statuses: `PENDING_APPROVAL` → `SETTLED` | `REJECTED` | `WITHDRAWN`. They are 
 | Ledger (dev) | `dpm sandbox`: one in-memory Canton node on JSON API port 7575 and Ledger API port 6865, no fees, no Canton Coin, wiped on restart |
 | Ledger (fee calibration only) | cn-quickstart LocalNet; needs about 16 GB of RAM for Docker alone |
 | Backend | Python 3.11+, FastAPI, synchronous `httpx` calling the **JSON Ledger API v2**, Pydantic |
-| Database | PostgreSQL 16 in Docker; the Python driver is not chosen yet (#29) |
+| Database | PostgreSQL 16 in Docker; psycopg 3 with `psycopg-pool`, plain SQL and Pydantic row models (no ORM) |
 | Frontend | React + TypeScript (Vite), Node 24 |
 | Tests | `dpm test` (Daml Script), `pytest`, `npm test` |
 
@@ -172,7 +172,7 @@ JSON Ledger API v2 endpoints used:
 
 ## Database and logging (Data/Integration)
 
-`db/migrations/` creates `trades`, `audit_events` and `transaction_log` (`001`) and `idempotency_keys` (`002`, #31). `003` stores column comments that match the backend, because merged migrations are never edited. The backend does not read or write PostgreSQL yet (#43, #51).
+`db/migrations/` creates `trades`, `audit_events` and `transaction_log` (`001`) and `idempotency_keys` (`002`, #31). `003` stores column comments that match the backend, because merged migrations are never edited. `backend/db_models.py` has a Pydantic model for each table's rows and `backend/db.py` has one function per read or write; each write takes an open connection, so the writes for one ledger result can share a transaction. The API does not call them yet (#43, #51).
 
 - Write a row only after the ledger command's result is known.
 - `transaction_log` has one row per command submitted to the ledger, committed or rejected. A request the backend refuses before submitting (F2 and F6 through the API, F4, F5) sends nothing to the network, so it gets an `audit_events` row only, with no `transaction_log` row and no fee.
@@ -205,7 +205,9 @@ daml/daml/CantonSettlement.daml   templates and choices
 daml/daml/Main.daml               Daml Script tests
 backend/main.py                   FastAPI routes, idempotency records, trade reads
 backend/canton_client.py          JSON Ledger API v2 client
-backend/tests/                    pytest: API and client tests, plus integration tests (marker `integration`)
+backend/db_models.py              Pydantic models for the database rows
+backend/db.py                     PostgreSQL connection pool and queries (psycopg 3)
+backend/tests/                    pytest: API, client and model tests, plus Canton tests (marker `integration`) and PostgreSQL tests (marker `database`)
 db/migrations/                    SQL schema, applied on the database's first start (see db/README.md)
 frontend/                         React + TypeScript dashboard; the mock adapter is in src/mocks/
 scripts/setup_canton.sh           allocates the four parties and issues the starting holdings
@@ -215,7 +217,7 @@ docs/fee-assumptions.md           fee model parameters with sources and dates
 docker-compose.yml                PostgreSQL
 ```
 
-Planned: `samples/` (`settlements.json`, `transaction_log.csv`), seed and reset scripts (#46), and the database and fee model code.
+Planned: `samples/` (`settlements.json`, `transaction_log.csv`), seed and reset scripts (#46), the transaction logger and fee model (#30), and the CSV export (#32).
 
 ## Commands
 
@@ -232,7 +234,8 @@ bash scripts/setup_canton.sh
 # Backend, Python 3.11+
 cd backend && python3.11 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
 backend/.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload   # from the repo root; Swagger UI at /docs
-backend/.venv/bin/pytest -q                                                         # integration tests are skipped
+backend/.venv/bin/pytest -q                                                         # Canton and PostgreSQL tests are skipped
+TEST_DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/pytest -q -m database   # uses its own schema, then drops it
 
 # PostgreSQL
 cp .env.example .env    # then set POSTGRES_PASSWORD
@@ -246,7 +249,7 @@ cd frontend && npm test
 - If the sandbox's internal ports clash, use the longer command in `backend/README.md`.
 - Integration tests change ledger state, so they run against a separate sandbox on port 7576, never 7575. See `backend/README.md`.
 - The sandbox keeps its state until it restarts, and a restart wipes every party and contract. Run `setup_canton.sh` again after a restart. Running it again without a restart can issue extra starting holdings.
-- On Windows, run the shell commands in Git Bash or WSL. A Windows virtual environment keeps its programs in `.venv/Scripts/` instead of `.venv/bin/`.
+- On Windows, run the shell commands in Git Bash or WSL. A Windows virtual environment keeps its programs in `.venv/Scripts/` instead of `.venv/bin/`, and `requirements.txt` skips `uvloop` there because it does not support Windows.
 
 ## Rules for working in this repo
 
