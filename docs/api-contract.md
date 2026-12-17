@@ -41,7 +41,8 @@ it should not call the Ledger API directly.
 The current FastAPI integration implements the canonical `/api/holdings` and
 `/api/trades` routes against the local ledger. The former `/holdings` and
 `/settlements` routes remain temporary backward-compatible aliases and are
-hidden from generated OpenAPI. PostgreSQL and production authentication remain
+hidden from generated OpenAPI. When `DATABASE_URL` is set, state-changing
+requests are recorded in PostgreSQL (#43). Production authentication remains
 future-facing.
 
 There are two local sandbox roles:
@@ -328,8 +329,8 @@ The backend returns success only after Canton confirms the atomic Daml
 ### `POST /api/trades/{trade_id}/reject` — Implemented, local Canton
 
 Requires BankB and exercises `TradeProposal.Reject`. The optional reason is
-currently accepted at the HTTP boundary but is not a Daml argument; persistent
-audit storage is still planned.
+currently accepted at the HTTP boundary but is not a Daml argument. When
+requests are recorded, it is kept in the request's `audit_events` row.
 
 ```json
 {"reason":"Terms not accepted"}
@@ -542,9 +543,9 @@ transaction. If the buyer has only 400 cash units, the planned response is
 unchanged and the trade must remain pending.
 
 The official `SettlementResult` additionally contains `updateId`, `offset`,
-settlement legs and `feeEstimate`. Those fields are not returned yet because
-this phase does not implement the application audit/fee logger and does not
-invent ledger metadata.
+settlement legs and `feeEstimate`. Those fields are not returned yet. When
+`DATABASE_URL` is set, the backend stores the update id, offset and fee
+estimate in `transaction_log` instead (#43).
 
 ### Reject a trade — implemented compatibility shape
 
@@ -719,7 +720,7 @@ this review; the regular sandbox on port 7575 was not used.
 | Seller identity | Derived from `X-Dev-Party` in local mode | Mock fixture has `seller: BankA` | Replace the development header with bearer auth before production |
 | Holdings | Returns `contractId`, `instrument`, `issuer`, `owner`, `amount`, `locked` from Canton, filtered by Daml owner | Existing `Holding` type lacks `owner` | Add `owner` to the frontend type before live wiring; lock details remain a boolean only |
 | Trade identifier | `tradeId` and opaque `proposalId` returned | `tradeId` and `proposalId` expected by the mock | Compatible for the canonical route |
-| Approve/reject/withdraw | Approve and reject are live; withdraw is not implemented | Mock supports all three actions | Add withdraw and audit handling before replacing the mock |
+| Approve/reject/withdraw | Approve and reject are live; withdraw is not implemented | Mock supports all three actions | Add withdraw before replacing the mock; audit rows are written when `DATABASE_URL` is set |
 | Authentication | Local `X-Dev-Party`; no bearer auth | Mock has a selected `Bank` value | Both are development-only; neither is production authentication |
 | Idempotency | `Idempotency-Key` maps to a Canton command ID and process-local replay record | Mock uses `requestId` and replay behavior | Map `requestId` to the header; persist records in PostgreSQL later |
 
@@ -734,7 +735,7 @@ this review; the regular sandbox on port 7575 was not used.
 | Proposal ID | `Trade.proposalId` | `ContractId TradeProposal` | Map the opaque Daml contract ID to this field or rename it |
 | Status | Four values: pending, settled, rejected, withdrawn | Daml contracts represent lifecycle through consuming/creating contracts; status is not a field | Backend/database derives status; document the derivation |
 | Settlement time | `Trade.settledAt` | No field on current templates | Choose ledger transaction time, database time, or a new Daml record |
-| Reject reason | Mock action has optional `reason` | `Reject` has no reason argument | Store it in audit/database metadata or remove it from HTTP |
+| Reject reason | Mock action has optional `reason` | `Reject` has no reason argument | Kept in the request's audit row (#43) |
 | Choice argument | Mock handoff suggests `cashHoldingId` | Daml choice field is `cashHolding` | Agree on the HTTP name and conversion |
 
 ## Decisions to make before implementation

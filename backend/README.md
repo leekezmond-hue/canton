@@ -25,8 +25,8 @@ the canonical `/api/*` routes, but are excluded from the generated OpenAPI
 document so new clients use the official paths.
 
 The canonical compatibility layer does not implement `/api/setup`, `/api/me`,
-withdrawal, PostgreSQL audit/log integration, bearer-token authentication or
-the full `SettlementResult` metadata. Those require separate implementation;
+withdrawal, bearer-token authentication or the full `SettlementResult`
+metadata. Those require separate implementation;
 this change does not invent ledger offsets, audit events or fee values.
 
 ## Local development identity
@@ -69,6 +69,7 @@ The client reads deployment-specific values from environment variables:
 | `CANTON_DEV_MODE` | `true` | Enables the local `X-Dev-Party` selector |
 | `CANTON_TEST_JSON_API_URL` | unset | Explicit JSON API URL for isolated integration tests |
 | `CANTON_TEST_PACKAGE_ID` | unset | DAR package ID loaded into the isolated test sandbox |
+| `DATABASE_URL` | unset | PostgreSQL connection string. When set, state-changing requests are recorded in PostgreSQL (see `db/README.md`) |
 
 The application does not load a `.env` file automatically. Export these values
 in the shell or load them through the team's chosen process manager.
@@ -419,12 +420,13 @@ current implementation has no MainNet, DevNet or real asset configuration.
 ## Known limitations
 
 - `X-Dev-Party` is a development selector, not bearer-token authentication.
-- Idempotency records are process-local until PostgreSQL integration lands.
+- Idempotency records are process-local until #51 moves them to PostgreSQL.
 - There is no `/api/trades/{trade_id}/withdraw` route yet, although the Daml
   `Withdraw` choice exists.
-- There are no audit, transaction-log, fee-metric or PostgreSQL writes yet.
-- `/api/setup`, `/api/me`, withdrawal, bearer authentication, PostgreSQL,
-  audit/logging and fee metrics remain planned. The current integration routes
+- Audit and transaction-log rows are written only when `DATABASE_URL` is set,
+  and only for state-changing requests. No route reads them yet.
+- `/api/setup`, `/api/me`, withdrawal, bearer authentication and the audit,
+  log and fee-metric read routes remain planned. The current integration routes
   are canonical `/api/holdings` and `/api/trades` paths, with the former
   `/holdings` and `/settlements` paths retained as compatibility aliases.
 - The frontend still uses its in-memory mock adapter and has not been changed.
