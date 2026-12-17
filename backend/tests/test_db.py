@@ -40,7 +40,6 @@ from backend.db_models import NewAuditEvent, NewIdempotencyRecord, NewTrade, New
 pytestmark = pytest.mark.database
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "db" / "migrations"
-TABLES = ("audit_events", "transaction_log", "trades", "idempotency_keys")
 A = "BankA::1220aa"
 B = "BankB::1220bb"
 SETTLED_AT = datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc)
@@ -62,7 +61,6 @@ def database():
         with db.transaction() as conn:
             # Every query below uses unqualified table names, so make sure they resolve to the test schema.
             assert conn.execute("SELECT current_schema() AS s").fetchone()["s"] == schema
-        db.schema = schema
         yield db
     finally:
         db.close()
@@ -74,11 +72,8 @@ def database():
 def db(database):
     yield database
     with database.transaction() as conn:
-        conn.execute(
-            sql.SQL("TRUNCATE {}").format(
-                sql.SQL(", ").join(sql.Identifier(database.schema, table) for table in TABLES)
-            )
-        )
+        # The search_path holds only the test schema, so these names cannot reach the real tables.
+        conn.execute("TRUNCATE audit_events, transaction_log, trades, idempotency_keys")
 
 
 def new_trade(trade_id: str = "trade-1") -> NewTrade:
