@@ -2,8 +2,7 @@
 
 Context for coding agents (Codex, Claude Code, Cursor, GitHub Copilot and others) and for people working in this repository. Claude Code loads this file through `CLAUDE.md`. If your assistant cannot read the repository, such as the ChatGPT app, paste or upload this file at the start of the conversation. Keep it short and current: update it in the same PR whenever a decision below changes.
 
-Last updated: 11 Dec 2026. The timeline and task split follow the team's master plan as of 9 Dec 2026
-
+Last updated: 17 Dec 2026. The timeline and task split follow the team's master plan as of 17 Dec 2026. The code facts describe `main` after PR #79.
 
 ## What this project is
 
@@ -32,21 +31,30 @@ The team plan gives every backend task to Kezmond and Tanmay together. Whenever 
 
 ## Project requirements
 
-The official build plan is located at:
-docs/specifications/canton-settlement-build-plan.md
+The official build plan is `docs/specifications/canton-settlement-build-plan.md`. Read the relevant sections before modifying project code:
 
-Read the relevant sections before modifying project code.
+- Section 3 defines the settlement scenarios and failure cases.
+- Section 5 defines the system architecture and workflow.
+- Section 6 defines the API, ledger, database and output requirements.
 
-Section 3 defines settlement scenarios and failure cases.
-Section 5 defines the system architecture and workflow.
-Section 6 defines API, ledger, database and output requirements.
+`docs/api-contract.md` documents the current API contract. `daml/README.md` and `backend/README.md` describe the contracts and the backend as they are.
 
-docs/api-contract.md documents the current API contract.
+If the implementation differs from the build plan, report the discrepancy before making breaking changes. Do not silently modify agreed frontend/backend interfaces.
 
-If the implementation differs from the build plan,
-report the discrepancy before making breaking changes.
+### Where the code differs from the build plan
 
-Do not silently modify agreed frontend/backend interfaces.
+The build plan was written before the code. Where the two differ, the team follows the merged code (decided 17 Dec 2026). The differences known so far:
+
+| Topic | Build plan | Code on `main` |
+| --- | --- | --- |
+| Holding signatories | Issuer and owner | Issuer only; the owner is an observer and controls the owner choices |
+| Transfer choices | One `SettleTransfer` on each holding | `BondHolding.SettleBondTransfer` and `CashHolding.SettleCashTransfer` |
+| Settlement record | `Accept` creates a `SettlementRecord` | No `SettlementRecord` template; the settlement time is the `Accept` transaction's `effectiveAt` |
+| Identity | A bearer token per bank | The `X-Dev-Party: BankA` or `BankB` header in development mode; bearer tokens are planned (#50) |
+| F2 through the API | `Accept` fails on the ledger | The backend finds no cash holding large enough and returns `E_INSUFFICIENT_FUNDS` (422) without submitting anything |
+| F6 through the API | `ProposeTrade` fails with `E_ASSET_LOCKED` (409) | The backend skips locked holdings and returns `E_WRONG_ASSET` (422) without submitting anything |
+| HTTP statuses | One status per error code | Some codes have more than one status (see the table under Backend API) |
+| Idempotency | An `idempotency_keys` table | Records kept in memory and lost on restart, until #31 (schema) and #51 (wiring) |
 
 ## Settlement scenario
 
@@ -59,109 +67,121 @@ Do not silently modify agreed frontend/backend interfaces.
 
 Parties: `BankA`, `BankB`, `BondIssuer`, `CashIssuer`. Two issuers is deliberate: with one issuer for both assets, that issuer could do the swap in its own database, which weakens the "is a blockchain needed" case.
 
-Starting balances: happy path is BankA 100 BOND and BankB 500 CASH. In the F2 variant, BankB has 400 CASH.
+Starting balances: happy path is BankA 100 BOND and BankB 500 CASH. In the F2 variant, BankB has 400 CASH. `scripts/setup_canton.sh` creates only the happy-path balances; the integration tests seed the F2 variant themselves.
 
 ### Failure cases (each must be demonstrable and logged)
 
-| ID | Trigger | Expected result | Code |
-| --- | --- | --- | --- |
-| F1 | BankB rejects | Proposal archived, bonds unlocked; `REJECTED` | None |
-| F2 | BankB has only 400 CASH | `Accept` fails, whole transaction rejected, holdings unchanged; trade stays pending | `E_INSUFFICIENT_FUNDS` |
-| F3 | BankA withdraws before approval | Proposal archived, bonds unlocked; `WITHDRAWN` | None |
-| F4 | BankA tries to approve as BankB | 403 from backend; Daml controller check would also reject | `E_UNAUTHORIZED` |
-| F5 | Approve request sent twice | Stored result returned, no second settlement | `E_DUPLICATE_REQUEST` |
-| F6 | Reserved bonds used in a second proposal | `ProposeTrade` fails | `E_ASSET_LOCKED` |
+| ID | Trigger | Expected result | Code (HTTP) | On `main` |
+| --- | --- | --- | --- | --- |
+| F1 | BankB rejects | Proposal archived, bonds unlocked; `REJECTED` | None | Works |
+| F2 | BankB has only 400 CASH | Nothing moves; trade stays `PENDING_APPROVAL` | `E_INSUFFICIENT_FUNDS` (422) | Works. The API refuses before submitting. The ledger rollback is shown by the Daml Script test, or through the API when the request names a `cashHoldingId` that is too small |
+| F3 | BankA withdraws before approval | Proposal archived, bonds unlocked; `WITHDRAWN` | None | The Daml `Withdraw` choice exists; there is no API route yet |
+| F4 | BankA tries to approve as BankB | Refused by the backend; the Daml controller check would also reject it | `E_UNAUTHORIZED` (403) | Works |
+| F5 | Approve request sent twice with the same key | Stored result returned with `replayed: true`; no second settlement | `E_DUPLICATE_REQUEST` (409) only when the key is reused for a different request | Works, but records are in memory |
+| F6 | Reserved bonds used in a second proposal | Proposal refused | `E_WRONG_ASSET` (422) through the API; `E_ASSET_LOCKED` inside Daml | Works. The API refuses before submitting |
 
-Also demonstrated: **transaction privacy** (a bank that isn't party to the trade sees none of its contracts) and the **audit trail**.
+Also demonstrated: **transaction privacy** (a bank that isn't party to the trade sees none of its contracts) and the **audit trail** (planned, #43 and #44).
 
-Statuses: `PENDING_APPROVAL` → `SETTLED` | `REJECTED` | `WITHDRAWN`. A failed approval is logged as an attempt and leaves the trade `PENDING_APPROVAL`.
+Statuses: `PENDING_APPROVAL` → `SETTLED` | `REJECTED` | `WITHDRAWN`. They are backend values, not Daml fields: the backend derives them from the ledger history of each `TradeProposal`. A failed approval is logged as an attempt and leaves the trade `PENDING_APPROVAL`.
 
 ## Tech stack
 
 | Layer | Choice |
 | --- | --- |
-| Contracts | Daml, SDK 3.x via `dpm` (the `daml` assistant is deprecated; do not use it). Pin the SDK version in `daml/daml.yaml` |
-| Ledger (dev) | `dpm sandbox --json-api-port 7575`: one in-memory Canton node, no fees, no Canton Coin, wiped on restart |
+| Contracts | Daml SDK 3.8.0 via `dpm`, pinned in `daml/daml.yaml` (the `daml` assistant is deprecated; do not use it) |
+| Ledger (dev) | `dpm sandbox`: one in-memory Canton node on JSON API port 7575 and Ledger API port 6865, no fees, no Canton Coin, wiped on restart |
 | Ledger (fee calibration only) | cn-quickstart LocalNet; needs about 16 GB of RAM for Docker alone |
-| Backend | Python 3.11+, FastAPI, httpx calling the **JSON Ledger API v2**, Pydantic models |
-| Database | PostgreSQL 16 in Docker |
-| Frontend | React + TypeScript (Vite) |
-| Tests | `dpm test` (Daml Script) and `pytest` |
+| Backend | Python 3.11+, FastAPI, synchronous `httpx` calling the **JSON Ledger API v2**, Pydantic |
+| Database | PostgreSQL 16 in Docker; the Python driver is not chosen yet (#29) |
+| Frontend | React + TypeScript (Vite), Node 24 |
+| Tests | `dpm test` (Daml Script), `pytest`, `npm test` |
 
-Daml codegen does not support Python, so the Pydantic models for the Daml templates are **hand-written**. Any PR that changes a template must update its model in the same PR.
+Daml codegen does not support Python, so the backend reads contract fields by name from the Ledger API's JSON (`backend/main.py` and `backend/canton_client.py`). Any PR that renames or changes a template field must update the backend in the same PR.
 
 ## Architecture
 
 ```
-React dashboard --HTTP+bearer token--> FastAPI --JSON Ledger API v2--> Canton sandbox (participant + synchronizer)
-                                          |                                    |
-                                          +----------> PostgreSQL <---- update stream (logger)
-                                                           |
-                                                   CSV export --> research
+React dashboard --HTTP--> FastAPI --JSON Ledger API v2--> Canton sandbox (participant + synchronizer)
+                             |
+                             +--> PostgreSQL (planned): trades, audit_events, idempotency_keys, transaction_log
+                                       |
+                                       +--> CSV export --> research
 ```
 
 - **Canton is the source of truth for holdings.** PostgreSQL holds trades, `audit_events`, `idempotency_keys` and `transaction_log`, never balances.
-- **Auth:** each bank has a demo bearer token, and the backend maps the token to the bank's party. The seller is always taken from the token, never from the request body.
+- **Trade reads come from the ledger.** On each trade read the backend scans the party's update history (`POST /v2/updates`) and maps `Accept`, `Reject` and `Withdraw` to `SETTLED`, `REJECTED` and `WITHDRAWN`. This is fine for the demo; a production service would follow the stream and keep a cursor.
+- **Identity:** in development mode the `X-Dev-Party` header names the bank, and the backend resolves it to a party through the state file that `scripts/setup_canton.sh` writes (`CANTON_STATE_FILE`, by default in the system temp folder). The seller is always taken from the header, never from the request body. Bearer tokens (#50) will replace the header under the same rule.
 - **On the sandbox the backend can submit as any party,** so backend auth is the real gate. Per-bank Ledger API users are an extension.
-- **Idempotency:** every state-changing request carries an `Idempotency-Key`, and the backend uses it as the Canton `commandId`.
+- **Idempotency:** every `POST` needs an `Idempotency-Key`. The Canton `commandId` is `fastapi-` followed by the key's SHA-256 hash. The backend keeps one record per party and key, together with the action and body of the request it answered. An identical retry returns the stored response with `replayed: true`; reusing the key for a different request returns `409 E_DUPLICATE_REQUEST`.
+- **Party identifiers** are full Canton party ids such as `BankA::1220...`. The part before `::` is the name the setup script allocated, and the rest changes whenever the sandbox restarts. API responses use the full id, and the database will store it too.
 
-## Daml contract design (sketch, Kezmond and Tanmay finalise)
+## Daml contracts
 
-The team plan names separate `BondHolding` and `CashHolding` templates. An earlier sketch used one `Holding` template with an `instrument` field.
+The three templates are in `daml/daml/CantonSettlement.daml`; `daml/README.md` explains them in detail.
 
-- `BondHolding` (signatories: BondIssuer, owner; fields `lockedFor : Optional Text` and `observers : [Party]`)
-  - `ProposeTrade` (owner): locks the holding for a trade, adds the buyer as observer, creates `TradeProposal`
-  - `SettleTransfer` (owner + newOwner): moves `qty` to the new owner and returns any change
-  - `Unlock` (owner)
-- `CashHolding` (signatories: CashIssuer, owner)
-  - `SettleTransfer` (owner + newOwner): same as on `BondHolding`
+- `BondHolding` (signatory: issuer; observers: owner and `observers`; fields include `lockedFor : Optional Text`)
+  - `ProposeTrade` (owner): consumes the holding, creates a locked copy (`lockedFor = Some tradeId`, buyer added as observer) and a `TradeProposal`. Fails with `E_ASSET_LOCKED` if the holding is already locked
+  - `Unlock` (owner): creates an unlocked copy. `Reject` and `Withdraw` use it
+  - `SettleBondTransfer` (owner): moves the locked holding to the new owner, unlocked
+- `CashHolding` (signatory: issuer; observer: owner)
+  - `SettleCashTransfer` (owner): pays `amount` to the new owner and returns any change to the owner as a new holding
 - `TradeProposal` (signatory: seller; observer: buyer)
-  - `Accept` (buyer): checks the cash holding, then calls `SettleTransfer` on both legs and creates `SettlementRecord`. This is the atomic step
+  - `Accept` (buyer, given a `cashHolding` contract id): checks the cash holding, then exercises both transfers in one transaction. This is the atomic step
   - `Reject` (buyer) and `Withdraw` (seller): unlock the bonds
-- `SettlementRecord` (signatories: seller, buyer)
 
-That is four templates, so four hand-written Pydantic models.
-
-Error codes are raised with `assertMsg` and use the exact strings above (`E_INSUFFICIENT_FUNDS` and so on), so the backend can map them to HTTP responses.
+Error codes are raised with `assertMsg` and use the exact strings above (`E_INSUFFICIENT_FUNDS` and so on), so the backend can find them in Canton's error message and map them to HTTP responses.
 
 ## Backend API (FastAPI)
 
-| Endpoint | Caller | Ledger effect |
-| --- | --- | --- |
-| `POST /api/setup` (dev only; `scenario`: `happy-path` or `insufficient-cash`) | Dev only | Allocates parties, issues holdings, returns demo tokens |
-| `GET /api/me`, `GET /api/holdings` | Any bank | Read |
-| `POST /api/trades` | Seller | `ProposeTrade` |
-| `GET /api/trades?status=`, `GET /api/trades/{id}` | Parties to the trade | Read |
-| `POST /api/trades/{id}/approve` | Buyer | `Accept` |
-| `POST /api/trades/{id}/reject` | Buyer | `Reject` |
-| `POST /api/trades/{id}/withdraw` | Seller | `Withdraw` |
-| `GET /api/audit`, `GET /api/logs?format=json\|csv`, `GET /api/metrics/fees` | Dev / research | Read |
+| Endpoint | Caller | Ledger effect | On `main` |
+| --- | --- | --- | --- |
+| `GET /health` | Anyone | None | Implemented |
+| `GET /api/holdings` | Selected bank | Reads the active holdings it owns | Implemented |
+| `GET /api/trades?status=`, `GET /api/trades/{id}` | Selected bank | Reads trades from its ledger history | Implemented |
+| `POST /api/trades` | Seller | `ProposeTrade` | Implemented |
+| `POST /api/trades/{id}/approve` | Buyer | `Accept` | Implemented |
+| `POST /api/trades/{id}/reject` | Buyer | `Reject` | Implemented |
+| `POST /api/trades/{id}/withdraw` | Seller | `Withdraw` | Planned |
+| `POST /api/setup`, `GET /api/me` | Dev only / any bank | Setup / read | Planned; use `scripts/setup_canton.sh` for now |
+| `GET /api/audit`, `GET /api/logs?format=json\|csv`, `GET /api/metrics/fees` | Dev / research | Reads PostgreSQL | Planned |
 
-HTTP status for each error code:
+The old `/holdings` and `/settlements` paths still work as hidden aliases. New code should use `/api/*`.
+
+Errors use the body `{"status": "FAILED", "errorCode": "...", "message": "..."}`. FastAPI's own validation errors keep its standard `422 {"detail": [...]}` shape.
 
 | Code | HTTP |
 | --- | --- |
 | `E_INSUFFICIENT_FUNDS` | 422 |
 | `E_WRONG_ASSET` | 422 |
 | `E_ASSET_LOCKED` | 409 |
-| `E_DUPLICATE_REQUEST` | 409 |
-| `E_TRADE_NOT_PENDING` | 409 |
-| `E_UNAUTHORIZED` | 403 |
+| `E_DUPLICATE_REQUEST` | 400 (missing or overlong key) or 409 (key reused for a different request) |
+| `E_TRADE_NOT_PENDING` | 404 (trade not found) or 409 (already closed) |
+| `E_UNAUTHORIZED` | 401 (no party header), 403 (wrong party) or 422 (unknown party in the body) |
 | `E_LEDGER_ERROR` | 502 |
 
 **Amounts travel as strings** and are stored as `NUMERIC`, never floats.
 
 JSON Ledger API v2 endpoints used:
-- `POST /v2/parties`
-- `POST /v2/users`
-- `POST /v2/commands/submit-and-wait-for-transaction`
-- `POST /v2/state/active-contracts`
 - `GET /v2/state/ledger-end`
+- `POST /v2/state/active-contracts`
 - `POST /v2/updates`
+- `POST /v2/commands/submit-and-wait-for-transaction`
+- `GET` and `POST /v2/parties` (setup script only)
 
 **Verify paths and payloads against `http://localhost:7575/docs/openapi`** before relying on them. The OpenAPI file is the authority, not this list.
 
-## Fee model (Data/Integration)
+## Database and logging (Data/Integration)
+
+`db/migrations/001_initial_schema.sql` creates `trades`, `audit_events` and `transaction_log`. The `idempotency_keys` table comes next (#31). The backend does not write to PostgreSQL yet (#43).
+
+- Write a row only after the ledger command's result is known.
+- `transaction_log` has one row per command submitted to the ledger, committed or rejected. A request the backend refuses before submitting (F2 and F6 through the API, F4, F5) sends nothing to the network, so it gets an `audit_events` row only, with no `transaction_log` row and no fee.
+- Record the error code and HTTP status the backend actually returns, so the log stays correct if the error handling changes (#52).
+- Store full party ids; derive the short name from the part before `::` when exporting.
+- A trade's settlement time is the `effectiveAt` of its `Accept` transaction.
+- Dex's data spec for the research exhibit is in the team's master doc (Week 1 tab). It asks for a few columns the schema doesn't have yet, such as `currency` and `synchronizer_id`.
+
+### Fee model
 
 The sandbox charges nothing, so token demand is **estimated** per ledger transaction and stored in `transaction_log`:
 
@@ -178,41 +198,61 @@ net_cc        = cc_burned - cc_rewarded
 - Every row records its inputs (`recipients`, `est_message_bytes`, `traffic_price_usd_per_mb`, `cc_price_usd`, `reward_ratio`, `calibrated`) and a timestamp.
 - Never present an estimate as a measured figure.
 
-## Repo layout (planned)
+## Repo layout
 
 ```
-daml/                Daml contracts and Daml Script tests
-backend/app/         main.py, auth.py, ledger_client.py, models.py, audit.py, fee_model.py
-backend/tests/       pytest (F1-F6, fee model)
-db/migrations/       SQL schema, applied on the database's first start (see db/README.md)
-frontend/            React + TypeScript dashboard
-scripts/             seed and reset scripts (parties, starting balances)
-samples/             settlements.json, transaction_log.csv (deliverables)
-docs/                setup guide, I/O spec, diagrams, fee assumptions
-docker-compose.yml   PostgreSQL
+daml/daml/CantonSettlement.daml   templates and choices
+daml/daml/Main.daml               Daml Script tests
+backend/main.py                   FastAPI routes, idempotency records, trade reads
+backend/canton_client.py          JSON Ledger API v2 client
+backend/tests/                    pytest: API and client tests, plus integration tests (marker `integration`)
+db/migrations/                    SQL schema, applied on the database's first start (see db/README.md)
+frontend/                         React + TypeScript dashboard; the mock adapter is in src/mocks/
+scripts/setup_canton.sh           allocates the four parties and issues the starting holdings
+docs/api-contract.md              current interface between Daml, FastAPI and React
+docs/specifications/              the build plan
+docs/fee-assumptions.md           fee model parameters with sources and dates
+docker-compose.yml                PostgreSQL
 ```
+
+Planned: `samples/` (`settlements.json`, `transaction_log.csv`), seed and reset scripts (#46), and the database and fee model code.
 
 ## Commands
 
 ```bash
-dpm install latest && dpm version --active
+# Daml
 cd daml && dpm build && dpm test
-dpm sandbox --json-api-port 7575 --dar .daml/dist/canton-settlement-0.1.0.dar
+
+# Development sandbox, from daml/ (keep it running)
+dpm sandbox --ledger-api-port 6865 --json-api-port 7575 --dar .daml/dist/canton-settlement-0.1.0.dar
+
+# Parties and starting holdings, from the repo root (needs bash, curl and jq)
+bash scripts/setup_canton.sh
+
+# Backend, Python 3.11+
+cd backend && python3.11 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
+backend/.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload   # from the repo root; Swagger UI at /docs
+backend/.venv/bin/pytest -q                                                         # integration tests are skipped
+
+# PostgreSQL
 cp .env.example .env    # then set POSTGRES_PASSWORD
-docker compose up -d db
-cd backend && python -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000
+docker compose up -d --wait db
+
+# Frontend, Node 24
 cd frontend && npm install && npm run dev
-curl -X POST localhost:8000/api/setup -H 'content-type: application/json' -d '{"scenario":"happy-path"}'
+cd frontend && npm test
 ```
 
-The two database commands work now; the rest are planned. Update this section as the scaffolding lands.
+- If the sandbox's internal ports clash, use the longer command in `backend/README.md`.
+- Integration tests change ledger state, so they run against a separate sandbox on port 7576, never 7575. See `backend/README.md`.
+- The sandbox keeps its state until it restarts, and a restart wipes every party and contract. Run `setup_canton.sh` again after a restart. Running it again without a restart can issue extra starting holdings.
+- On Windows, run the shell commands in Git Bash or WSL. A Windows virtual environment keeps its programs in `.venv/Scripts/` instead of `.venv/bin/`.
 
 ## Rules for working in this repo
 
 - **This repository is public.**
   - Never commit `.env` files, tokens, passwords or personal emails.
-  - Demo bearer tokens are generated at setup time, not hard-coded.
+  - When bearer tokens land (#50), generate them at setup time; never hard-code them.
   - Keep `.env`, `.venv/`, `node_modules/` and `.daml/` in `.gitignore`.
 - **Simulated assets only.** Label any external figure (prices, burn ratios, fee rates) with its source and date.
 - **Don't change the agreed stack, scenario or error codes** without the team agreeing; record the change here.
@@ -242,11 +282,15 @@ Tasks per phase:
 
 LocalNet fee calibration is not in the timeline. The team plan treats LocalNet as something to try only if time permits, so expect every fee figure to stay uncalibrated (`calibrated = false`).
 
-## Open decisions (as of 10 Dec 2026)
+## Decisions (as of 17 Dec 2026)
 
-1. Two issuers (recommended) or one combined issuer.
-2. Whether LocalNet fee calibration happens at all, and who runs it (needs a machine with about 24 GB of RAM or more).
-3. Bearer tokens (recommended for the MVP) or JWT.
-4. Who keeps the Pydantic models in sync with the Daml templates.
-5. How Kezmond and Tanmay divide the backend tasks between them. Settled so far: Kezmond covers Tanmay's tasks whenever Tanmay is not available.
-6. Which `transaction_log` columns and runs Dex needs for the research exhibit. Dex's Phase 1 task is to specify this, so it is due by 14 Dec.
+The numbers stay fixed so other files can refer to them.
+
+1. Settled: two issuers, `BondIssuer` and `CashIssuer`, as in the code.
+2. Open: whether LocalNet fee calibration happens at all, and who runs it (needs a machine with about 24 GB of RAM or more).
+3. Open: bearer tokens (recommended for the MVP) or JWT (#50).
+4. Settled: Kezmond and Tanmay own both the templates and the backend code that reads them, so they keep the two in sync.
+5. Open: how Kezmond and Tanmay divide the backend tasks between them. Settled so far: Kezmond covers Tanmay's tasks whenever Tanmay is not available.
+6. Settled: Dex has written the data spec for the research exhibit in the team's master doc (Week 1 tab). Issue #16 is still open.
+7. Settled on 17 Dec: where the code differs from the build plan, the team follows the merged code (see "Where the code differs from the build plan").
+8. Open: the interface questions listed at the end of `docs/api-contract.md`, such as the `/api/setup` response and who may read audit events, logs and fee estimates.
