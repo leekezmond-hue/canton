@@ -172,7 +172,7 @@ JSON Ledger API v2 endpoints used:
 
 ## Database and logging (Data/Integration)
 
-`db/migrations/` creates `trades`, `audit_events` and `transaction_log` (`001`) and `idempotency_keys` (`002`, #31). `003` stores column comments that match the backend, because merged migrations are never edited, and `004` adds `currency` and `synchronizer_id` to `transaction_log` for the research export. `backend/db_models.py` has a Pydantic model for each table's rows and `backend/db.py` has one function per read or write; each write takes an open connection, so the writes for one ledger result can share a transaction. `backend/transaction_logger.py` builds a `transaction_log` row from the ledger's reply or the returned error code, with the estimate from `backend/fee_model.py` (#30). The API does not call any of them yet (#43, #51).
+`db/migrations/` creates `trades`, `audit_events` and `transaction_log` (`001`) and `idempotency_keys` (`002`, #31). `003` stores column comments that match the backend, because merged migrations are never edited, and `004` adds `currency` and `synchronizer_id` to `transaction_log` for the research export. `backend/db_models.py` has a Pydantic model for each table's rows and `backend/db.py` has one function per read or write; each write takes an open connection, so the writes for one ledger result can share a transaction. `backend/transaction_logger.py` builds a `transaction_log` row from the ledger's reply or the returned error code, with the estimate from `backend/fee_model.py` (#30). `backend/export.py` writes `transaction_log` as CSV or JSON for the research note, with short party names (#32). The API does not call any of them yet (#43, #51).
 
 - Write a row only after the ledger command's result is known.
 - `transaction_log` has one row per command submitted to the ledger, committed or rejected. A request the backend refuses before submitting (F2 and F6 through the API, F4, F5) sends nothing to the network, so it gets an `audit_events` row only, with no `transaction_log` row and no fee.
@@ -210,6 +210,7 @@ backend/db_models.py              Pydantic models for the database rows
 backend/db.py                     PostgreSQL connection pool and queries (psycopg 3)
 backend/fee_model.py              fee estimate per ledger command (docs/fee-assumptions.md)
 backend/transaction_logger.py     transaction_log rows from ledger replies
+backend/export.py                 CSV and JSON export of transaction_log for the research note
 backend/tests/                    pytest: API, client and model tests, plus Canton tests (marker `integration`) and PostgreSQL tests (marker `database`)
 db/migrations/                    SQL schema, applied on the database's first start (see db/README.md)
 frontend/                         React + TypeScript dashboard; the mock adapter is in src/mocks/
@@ -220,7 +221,7 @@ docs/fee-assumptions.md           fee model parameters with sources and dates
 docker-compose.yml                PostgreSQL
 ```
 
-Planned: `samples/` (`settlements.json`, `transaction_log.csv`), seed and reset scripts (#46), and the CSV export (#32).
+Planned: `samples/` (`settlements.json`, and `transaction_log.csv` written by `backend/export.py` once the API logs real runs) and seed and reset scripts (#46).
 
 ## Commands
 
@@ -239,6 +240,7 @@ cd backend && python3.11 -m venv .venv && source .venv/bin/activate && pip insta
 backend/.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload   # from the repo root; Swagger UI at /docs
 backend/.venv/bin/pytest -q                                                         # Canton and PostgreSQL tests are skipped
 TEST_DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/pytest -q -m database   # uses its own schema, then drops it
+DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/python -m backend.export --out transaction_log.csv   # research export; --format json for JSON
 
 # PostgreSQL
 cp .env.example .env    # then set POSTGRES_PASSWORD

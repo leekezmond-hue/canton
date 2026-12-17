@@ -85,6 +85,32 @@ The PostgreSQL tests in `backend/tests/test_db.py` run only when `TEST_DATABASE_
 TEST_DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/pytest -q -m database
 ```
 
+## Export for the research note
+
+`backend/export.py` writes `transaction_log` as CSV or JSON, one record per ledger command, oldest first. Run it from the repository root with `DATABASE_URL` set:
+
+```bash
+backend/.venv/bin/python -m backend.export --out transaction_log.csv           # every command, as CSV
+backend/.venv/bin/python -m backend.export --format json --trade-id trade-1   # one trade, as JSON
+```
+
+- Party ids are shortened to the name before `::`, such as `BankA`, because the rest changes whenever the sandbox restarts. Other ids are kept in full.
+- Amounts are exact decimal strings with 10 decimal places, never floats, and times are UTC in ISO 8601.
+- In CSV, lists such as `created_templates` are joined with `;` and a missing value is an empty cell. JSON keeps lists and `null`.
+- Fee columns are estimates from `docs/fee-assumptions.md` unless `calibrated` is true.
+
+The columns follow `transaction_log`, plus `created_count` and `archived_count`. Some fields in Dex's data spec (team master doc, Week 1 tab) have other names here:
+
+| Data spec | Export column |
+| --- | --- |
+| `created_count`, `archived_count` | the same, counted from `created_templates` and `archived_templates` |
+| `outcome` (`COMMITTED`, `FAILED`) | `outcome` (`COMMITTED`, `REJECTED`), with the code in `error_code` |
+| `recipient_count` | `recipients` |
+| `sequenced_bytes` | `est_message_bytes` (assumed, not measured) |
+| `traffic_units` | `est_traffic_bytes` |
+| `measurement_source` | `calibrated` (`false` means estimated) |
+| `extraTrafficPrice`, `amuletPrice` | `traffic_price_usd_per_mb`, `cc_price_usd` |
+
 ## Migrations
 
 Files in `db/migrations/` run in name order, once, when the `pgdata` volume is first created. A new migration does not run on a database that already exists. If your database was created before `002`, `003` or `004` were merged, either apply the missing ones by hand, in order:
