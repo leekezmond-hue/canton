@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from decimal import Decimal
+import json
 import os
 from pathlib import Path
 from uuid import uuid4
@@ -35,6 +36,7 @@ from backend.db import (
     update_trade_status,
 )
 from backend.db_models import NewAuditEvent, NewIdempotencyRecord, NewTrade, NewTransactionLogEntry
+from backend.export import COLUMNS, main as export_main
 from backend.transaction_logger import LedgerCommand, log_command
 
 
@@ -260,6 +262,28 @@ def test_logged_commands_keep_the_research_columns(db):
     assert committed.currency == "MOCK-CASH" and committed.synchronizer_id == "sandbox::1220sync"
     assert committed.notional == Decimal("500") and committed.est_net_cc == Decimal("17.5426920046")
     assert rejected.notional == 0 and rejected.est_net_cc == 0 and rejected.synchronizer_id is None
+
+
+def test_the_export_command_writes_csv_and_json(db, tmp_path, monkeypatch):
+    approve = LedgerCommand(step="APPROVE", acting_party=B, command_id="fastapi-" + "6" * 64, trade_id="trade-1",
+                            cash_amount=Decimal("500"), cash_instrument="MOCK-CASH")
+    other = LedgerCommand(step="PROPOSE", acting_party=A, command_id="fastapi-" + "7" * 64, trade_id="trade-2")
+    with db.transaction() as conn:
+        log_command(conn, approve, error_code="E_INSUFFICIENT_FUNDS")
+        log_command(conn, approve, response={"transaction": {"updateId": "1220e", "offset": 60, "events": []}})
+        log_command(conn, other, response={"transaction": {"updateId": "1220f", "offset": 61, "events": []}})
+    monkeypatch.setenv("DATABASE_URL", db.pool.conninfo)  # the export opens its own pool on the test schema
+
+    export_main(["--out", str(tmp_path / "log.csv")])
+    lines = (tmp_path / "log.csv").read_text(encoding="utf-8").splitlines()
+    assert lines[0] == ",".join(COLUMNS) and len(lines) == 4
+    assert ",trade-1,,APPROVE,BankB," in lines[1] and ",REJECTED,E_INSUFFICIENT_FUNDS," in lines[1]
+
+    export_main(["--format", "json", "--trade-id", "trade-1", "--out", str(tmp_path / "log.json")])
+    records = json.loads((tmp_path / "log.json").read_text(encoding="utf-8"))
+    assert [r["outcome"] for r in records] == ["REJECTED", "COMMITTED"]
+    assert records[1]["notional"] == "500.0000000000" and records[1]["est_net_cc"] == "17.5426920046"
+    assert records[0]["notional"] == "0.0000000000"  # a zero NUMERIC comes back as Decimal("0E-10")
 
 
 def idempotency_record(party: str = A, request_hash: str = "a" * 64) -> NewIdempotencyRecord:
