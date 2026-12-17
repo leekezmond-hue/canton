@@ -13,17 +13,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
-import os
-from pathlib import Path
-from uuid import uuid4
 
 import psycopg
-from psycopg import sql
-from psycopg.conninfo import make_conninfo
 import pytest
 
 from backend.db import (
-    Database,
     get_idempotency_record,
     get_trade,
     insert_audit_event,
@@ -42,41 +36,9 @@ from backend.transaction_logger import LedgerCommand, log_command
 
 pytestmark = pytest.mark.database
 
-MIGRATIONS = Path(__file__).resolve().parents[2] / "db" / "migrations"
 A = "BankA::1220aa"
 B = "BankB::1220bb"
 SETTLED_AT = datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc)
-
-
-@pytest.fixture(scope="module")
-def database():
-    url = os.getenv("TEST_DATABASE_URL")
-    if not url:
-        pytest.skip("set TEST_DATABASE_URL to run the PostgreSQL tests")
-    schema = f"test_{uuid4().hex[:12]}"
-    with psycopg.connect(url, autocommit=True) as admin:
-        admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
-        admin.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
-        for path in sorted(MIGRATIONS.glob("*.sql")):
-            admin.execute(path.read_text(encoding="utf-8"))
-    db = Database(make_conninfo(url, options=f"-c search_path={schema}"))
-    try:
-        with db.transaction() as conn:
-            # Every query below uses unqualified table names, so make sure they resolve to the test schema.
-            assert conn.execute("SELECT current_schema() AS s").fetchone()["s"] == schema
-        yield db
-    finally:
-        db.close()
-        with psycopg.connect(url, autocommit=True) as admin:
-            admin.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
-
-
-@pytest.fixture
-def db(database):
-    yield database
-    with database.transaction() as conn:
-        # The search_path holds only the test schema, so these names cannot reach the real tables.
-        conn.execute("TRUNCATE audit_events, transaction_log, trades, idempotency_keys")
 
 
 def new_trade(trade_id: str = "trade-1") -> NewTrade:

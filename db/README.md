@@ -65,7 +65,7 @@ with database.transaction() as conn:
     insert_audit_event(conn, NewAuditEvent(actor=buyer, action="APPROVE", trade_id=trade_id, outcome="OK", http_status=200))
 ```
 
-`DATABASE_URL` uses the values from `.env`, for example `postgresql://canton:<password>@127.0.0.1:5432/canton`. The backend does not load `.env` itself, so set the variable in the shell. The API does not use this module yet; #43 connects it.
+`DATABASE_URL` uses the values from `.env`, for example `postgresql://canton:<password>@127.0.0.1:5432/canton`. The backend does not load `.env` itself, so set the variable in the shell.
 
 `backend/transaction_logger.py` builds and stores the `transaction_log` row for one ledger command, with its fee estimate from `backend/fee_model.py`. Call it once the ledger's answer is known: with the reply Canton returned, or with the error code the backend returns. A timeout is not a rejection, so it gets no row.
 
@@ -79,11 +79,39 @@ with database.transaction() as conn:
     # log_command(conn, command, error_code="E_INSUFFICIENT_FUNDS")   # rejected by the ledger
 ```
 
-The PostgreSQL tests in `backend/tests/test_db.py` run only when `TEST_DATABASE_URL` is set. Each run creates its own schema, applies every migration to it and drops it afterwards, so pointing it at the Compose database leaves your tables and data alone:
+The PostgreSQL tests in `backend/tests/test_db.py` and `backend/tests/test_api_recording.py` run only when `TEST_DATABASE_URL` is set. Each test file gets its own schema with every migration applied, and the schema is dropped afterwards, so pointing it at the Compose database leaves your tables and data alone. While the tests run, `DATABASE_URL` is unset, so the API under test cannot write to your database either:
 
 ```bash
 TEST_DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/pytest -q -m database
 ```
+
+## Recording from the API
+
+When `DATABASE_URL` is set, the API opens the database at startup and records every `POST` to `/api/trades`, `/approve` and `/reject` (and their old `/settlements` paths) once its outcome is known. `backend/recording.py` writes the rows for one request in one transaction:
+
+| What happened | `trades` | `transaction_log` | `audit_events` |
+| --- | --- | --- | --- |
+| A proposal commits | New row, `PENDING_APPROVAL` | `COMMITTED` row | `OK`, 200 |
+| An approval commits | `SETTLED`, with the `Accept` transaction's update id and `effectiveAt` | `COMMITTED` row with the notional | `OK`, 200 |
+| A rejection commits | `REJECTED` | `COMMITTED` row | `OK`, 200 |
+| Canton refuses the command (an HTTP 4xx, such as F2 with a named cash holding that is too small) | Unchanged | `REJECTED` row with the error code and no traffic | The error code and status |
+| The backend refuses before submitting (F2 and F6 through the API, F4, F5, a missing key or party) | Unchanged | None | The error code and status |
+| A timeout, a lost connection or a 5xx from Canton | Unchanged | None, because the command may still have committed | `E_LEDGER_ERROR`, 502 |
+| An identical retry with the same key (F5) | Unchanged | None | `OK`, 200, with `"replayed": true` in `detail` |
+
+- `audit_events.actor` is the calling bank's full party id, or `anonymous` when `X-Dev-Party` is missing or names no bank. In that case `detail.devParty` keeps the header's value.
+- `audit_events.detail` holds the request body, the Canton `commandId` when a command was submitted, and the error message when the request was refused.
+- An approval or rejection of a trade that has no row yet, because it was proposed while recording was off, adds the row with its final status.
+- Reads (`GET`) are not recorded, and neither are requests that fail FastAPI's own validation (the `422 {"detail": [...]}` responses).
+
+```bash
+DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
+
+- **No `DATABASE_URL`:** the API runs as before and records nothing. It logs a warning at startup.
+- **PostgreSQL unreachable at startup:** if `DATABASE_URL` is set but PostgreSQL does not accept a connection within 10 seconds, the API stops with an error rather than running without its audit trail.
+- **A write fails later:** the error is logged and the API still returns the ledger's result, because the ledger is the source of truth. None of that request's rows are stored.
+- **Sandbox restarts:** clear the tables whenever you restart the sandbox (see below). Otherwise a trade id reused after the restart can meet the old trade's row. If that trade was already closed, the write fails and none of that request's rows are stored.
 
 ## Export for the research note
 

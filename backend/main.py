@@ -1,23 +1,34 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import tempfile
-from typing import Any, Literal, Optional, Union
+from typing import Any, AsyncIterator, Iterator, Literal, Optional, Union
 from uuid import uuid4
 
 from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse
+from psycopg_pool import PoolTimeout
 from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 
 try:  # Works both with `uvicorn main:app` from backend and package imports.
     from .canton_client import ActiveContract, CantonClient, CantonClientError, error_code_from_message
+    from .db import Database
+    from .db_models import AuditAction
+    from .recording import ANONYMOUS, RequestRecord, write_record
+    from .transaction_logger import LedgerCommand
 except ImportError:  # pragma: no cover - exercised by the documented uvicorn command
     from canton_client import ActiveContract, CantonClient, CantonClientError, error_code_from_message
+    from db import Database
+    from db_models import AuditAction
+    from recording import ANONYMOUS, RequestRecord, write_record
+    from transaction_logger import LedgerCommand
 
 
 TEMPLATE_NAMES = {"BondHolding", "CashHolding", "TradeProposal"}
@@ -234,28 +245,6 @@ class IdempotencyStore:
         self._records[(party, key)] = (signature, dict(response))
 
 
-settings = Settings()
-app = FastAPI(title="Canton Settlement API")
-app.state.settings = settings
-app.state.canton_client = CantonClient(
-    settings.api_url,
-    package_name=settings.package_name,
-    package_id=settings.package_id,
-    user_id=settings.user_id,
-)
-app.state.idempotency = IdempotencyStore()
-
-
-@app.exception_handler(ApiErrorException)
-async def api_error_handler(_: Request, exc: ApiErrorException) -> JSONResponse:
-    return JSONResponse(status_code=exc.status_code, content=exc.body)
-
-
-@app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
-
-
 def client() -> CantonClient:
     return app.state.canton_client
 
@@ -468,17 +457,49 @@ def signature(action: str, trade_id: str, body: Any) -> str:
     return json.dumps([action, trade_id, body], sort_keys=True, default=str)
 
 
+@contextmanager
+def recorded_request(
+    action_name: AuditAction,
+    x_dev_party: Optional[str],
+    idempotency_key: Optional[str],
+    body: dict[str, Any],
+    trade_id: Optional[str] = None,
+) -> Iterator[RequestRecord]:
+    """Resolve the calling bank, run the request, then record it in PostgreSQL.
+
+    Refusals are recorded with the error code and HTTP status the API returns,
+    including a missing or unknown X-Dev-Party, which is recorded as
+    ``anonymous`` with the header's value in the detail.
+    """
+
+    record = RequestRecord(action=action_name, idempotency_key=idempotency_key, trade_id=trade_id, detail={"request": body})
+    try:
+        record.actor = dev_party(x_dev_party)
+        yield record
+    except ApiErrorException as exc:
+        if record.actor == ANONYMOUS and x_dev_party:
+            record.detail["devParty"] = x_dev_party
+        write_record(
+            app.state.database, record,
+            outcome=exc.body["errorCode"], http_status=exc.status_code, message=exc.body["message"],
+        )
+        raise
+    write_record(app.state.database, record, outcome="OK", http_status=200)
+
+
 def action(
     trade_id: str,
     *,
     action_name: Literal["approve", "reject"],
-    actor: str,
+    record: RequestRecord,
     key: str,
     body: dict[str, Any],
 ) -> dict[str, Any]:
+    actor = record.actor
     request_signature = signature(action_name, trade_id, body)
     previous = app.state.idempotency.get(actor, key, request_signature)
     if previous is not None:
+        record.detail["replayed"] = True
         return previous
 
     trade = find_trade(actor, trade_id)
@@ -517,8 +538,10 @@ def action(
     else:
         choice = "Reject"
 
+    record.command = LedgerCommand("APPROVE" if choice == "Accept" else "REJECT", actor, command_id(key), trade_id,
+                                   cash_amount=trade.cash_amount, cash_instrument=trade.cash_instrument)
     try:
-        client().exercise(
+        record.reply = client().exercise(
             "TradeProposal",
             proposal.contract_id,
             choice,
@@ -528,7 +551,10 @@ def action(
             read_as=[trade.seller, trade.buyer],
         )
     except CantonClientError as exc:
+        record.canton_status = exc.status_code
         raise ledger_error(exc) from exc
+    # Set before the read below, so the stored trade follows the ledger even if that read fails.
+    record.trade = replace(trade, status="SETTLED" if choice == "Accept" else "REJECTED")
 
     updated = find_trade(actor, trade_id)
     if updated.status == "PENDING_APPROVAL":
@@ -539,8 +565,33 @@ def action(
     return response
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Open PostgreSQL when DATABASE_URL is set; without it the API records nothing."""
+
+    database = Database.from_env() if os.getenv("DATABASE_URL") else None
+    if database is None:
+        logging.getLogger(__name__).warning("DATABASE_URL is not set, so requests are not recorded in PostgreSQL.")
+    else:
+        try:
+            database.pool.wait(timeout=10.0)
+        except PoolTimeout as exc:
+            database.close()
+            raise RuntimeError(
+                "DATABASE_URL is set, but PostgreSQL did not accept a connection within 10 seconds. "
+                "Start it with `docker compose up -d --wait db`, or unset DATABASE_URL to run without recording."
+            ) from exc
+    app.state.database = database
+    try:
+        yield
+    finally:
+        app.state.database = None
+        if database is not None:
+            database.close()
+
+
 settings = Settings()
-app = FastAPI(title="Canton Settlement API")
+app = FastAPI(title="Canton Settlement API", lifespan=lifespan)
 app.state.settings = settings
 app.state.canton_client = CantonClient(
     settings.api_url,
@@ -549,6 +600,7 @@ app.state.canton_client = CantonClient(
     user_id=settings.user_id,
 )
 app.state.idempotency = IdempotencyStore()
+app.state.database = None  # opened by lifespan() when DATABASE_URL is set
 
 
 @app.exception_handler(ApiErrorException)
@@ -600,12 +652,19 @@ def propose_settlement(
     x_dev_party: Optional[str] = Header(None, alias="X-Dev-Party"),
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> Union[TradeResponse, dict[str, Any]]:
-    seller = dev_party(x_dev_party)
+    with recorded_request("PROPOSE", x_dev_party, idempotency_key, trade.model_dump(mode="json"), trade.tradeId) as record:
+        return propose(trade, record, idempotency_key)
+
+
+def propose(trade: SettlementProposalRequest, record: RequestRecord, idempotency_key: Optional[str]) -> Union[TradeResponse, JSONResponse]:
+    seller = record.actor
     if not idempotency_key:
         raise ApiErrorException(400, "E_DUPLICATE_REQUEST", "Idempotency-Key is required for state-changing requests.")
     request_signature = signature("propose", trade.tradeId or "", trade.model_dump(mode="json"))
     previous = app.state.idempotency.get(seller, idempotency_key, request_signature)
     if previous is not None:
+        record.trade_id = previous["tradeId"]
+        record.detail["replayed"] = True
         # The replay marker is intentionally added by IdempotencyStore. Return
         # the stored JSON directly so the TradeResponse model does not strip
         # the extra ``replayed`` field from an idempotent replay.
@@ -638,9 +697,11 @@ def propose_settlement(
     if not cash_issuer:
         raise ApiErrorException(422, "E_WRONG_ASSET", "No matching cash issuer is visible for the buyer.")
 
-    trade_id = trade.tradeId or f"trade-{uuid4().hex}"
+    trade_id = record.trade_id = trade.tradeId or f"trade-{uuid4().hex}"
+    record.command = LedgerCommand("PROPOSE", seller, command_id(idempotency_key), trade_id,
+                                   cash_amount=trade.cash, cash_instrument=trade.cashInstrument)
     try:
-        client().exercise(
+        record.reply = client().exercise(
             "BondHolding",
             selected.contract_id,
             "ProposeTrade",
@@ -655,9 +716,12 @@ def propose_settlement(
             command_id=command_id(idempotency_key),
         )
     except CantonClientError as exc:
+        record.canton_status = exc.status_code
         raise ledger_error(exc) from exc
 
-    result = trade_response(find_trade(seller, trade_id))
+    proposed = find_trade(seller, trade_id)
+    record.trade = replace(proposed, status="PENDING_APPROVAL")
+    result = trade_response(proposed)
     app.state.idempotency.put(seller, idempotency_key, request_signature, result.model_dump())
     return result
 
@@ -670,9 +734,10 @@ def approve_settlement(
     x_dev_party: Optional[str] = Header(None, alias="X-Dev-Party"),
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> dict[str, Any]:
-    actor = dev_party(x_dev_party)
-    key = require_idempotency(idempotency_key)
-    return action(trade_id, action_name="approve", actor=actor, key=key, body=(request or ApproveRequest()).model_dump())
+    body = (request or ApproveRequest()).model_dump()
+    with recorded_request("APPROVE", x_dev_party, idempotency_key, body, trade_id) as record:
+        key = require_idempotency(idempotency_key)
+        return action(trade_id, action_name="approve", record=record, key=key, body=body)
 
 
 @app.post("/api/trades/{trade_id}/reject", response_model=ActionResult)
@@ -683,6 +748,7 @@ def reject_settlement(
     x_dev_party: Optional[str] = Header(None, alias="X-Dev-Party"),
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> dict[str, Any]:
-    actor = dev_party(x_dev_party)
-    key = require_idempotency(idempotency_key)
-    return action(trade_id, action_name="reject", actor=actor, key=key, body=(request or RejectRequest()).model_dump())
+    body = (request or RejectRequest()).model_dump()
+    with recorded_request("REJECT", x_dev_party, idempotency_key, body, trade_id) as record:
+        key = require_idempotency(idempotency_key)
+        return action(trade_id, action_name="reject", record=record, key=key, body=body)

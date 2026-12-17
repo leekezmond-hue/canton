@@ -14,8 +14,9 @@ audit row and its transaction-log row together, or none of them:
 Reads select the columns the models name, so a column added by a later
 migration is ignored until its model adds the field.
 
-The API does not call this module yet: #43 connects it, and #51 moves the
-idempotency records from memory into ``idempotency_keys``.
+``backend/recording.py`` uses it to record every state-changing API request
+(#43). #51 moves the idempotency records from memory into
+``idempotency_keys``.
 """
 
 from __future__ import annotations

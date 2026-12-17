@@ -82,7 +82,7 @@ Starting balances: happy path is BankA 100 BOND and BankB 500 CASH. In the F2 va
 | F5 | Approve request sent twice with the same key | Stored result returned with `replayed: true`; no second settlement | `E_DUPLICATE_REQUEST` (409) only when the key is reused for a different request | Works, but records are in memory |
 | F6 | Reserved bonds used in a second proposal | Proposal refused | `E_WRONG_ASSET` (422) through the API; `E_ASSET_LOCKED` inside Daml | Works. The API refuses before submitting |
 
-Also demonstrated: **transaction privacy** (a bank that isn't party to the trade sees none of its contracts) and the **audit trail** (planned, #43 and #44).
+Also demonstrated: **transaction privacy** (a bank that isn't party to the trade sees none of its contracts) and the **audit trail**: every state-changing request is recorded in `audit_events` when `DATABASE_URL` is set (#43), and #44 checks each failure case.
 
 Statuses: `PENDING_APPROVAL` → `SETTLED` | `REJECTED` | `WITHDRAWN`. They are backend values, not Daml fields: the backend derives them from the ledger history of each `TradeProposal`. A failed approval is logged as an attempt and leaves the trade `PENDING_APPROVAL`.
 
@@ -105,7 +105,7 @@ Daml codegen does not support Python, so the backend reads contract fields by na
 ```
 React dashboard --HTTP--> FastAPI --JSON Ledger API v2--> Canton sandbox (participant + synchronizer)
                              |
-                             +--> PostgreSQL (planned): trades, audit_events, idempotency_keys, transaction_log
+                             +--> PostgreSQL (when DATABASE_URL is set): trades, audit_events, transaction_log; idempotency_keys from #51
                                        |
                                        +--> CSV export --> research
 ```
@@ -174,11 +174,13 @@ JSON Ledger API v2 endpoints used:
 
 ## Database and logging (Data/Integration)
 
-`db/migrations/` creates `trades`, `audit_events` and `transaction_log` (`001`) and `idempotency_keys` (`002`, #31). `003` stores column comments that match the backend, because merged migrations are never edited, and `004` adds `currency` and `synchronizer_id` to `transaction_log` for the research export. `backend/db_models.py` has a Pydantic model for each table's rows and `backend/db.py` has one function per read or write; each write takes an open connection, so the writes for one ledger result can share a transaction. `backend/transaction_logger.py` builds a `transaction_log` row from the ledger's reply or the returned error code, with the estimate from `backend/fee_model.py` (#30). `backend/export.py` writes `transaction_log` as CSV or JSON for the research note, with short party names (#32). The API does not call any of them yet (#43, #51).
+`db/migrations/` creates `trades`, `audit_events` and `transaction_log` (`001`) and `idempotency_keys` (`002`, #31). `003` stores column comments that match the backend, because merged migrations are never edited, and `004` adds `currency` and `synchronizer_id` to `transaction_log` for the research export. `backend/db_models.py` has a Pydantic model for each table's rows and `backend/db.py` has one function per read or write; each write takes an open connection, so the writes for one ledger result can share a transaction. `backend/transaction_logger.py` builds a `transaction_log` row from the ledger's reply or the returned error code, with the estimate from `backend/fee_model.py` (#30). `backend/export.py` writes `transaction_log` as CSV or JSON for the research note, with short party names (#32). `backend/recording.py` connects the API to them (#43): every `POST` to `/api/trades`, `/approve` or `/reject` writes its `trades`, `transaction_log` and `audit_events` rows in one transaction once its outcome is known. `db/README.md` lists the rows each outcome writes. Idempotency records stay in memory until #51.
 
 - Write a row only after the ledger command's result is known.
 - `transaction_log` has one row per command submitted to the ledger, committed or rejected. A request the backend refuses before submitting (F2 and F6 through the API, F4, F5) sends nothing to the network, so it gets an `audit_events` row only, with no `transaction_log` row and no fee.
+- A command counts as rejected when Canton answers with an HTTP 4xx. A timeout, a lost connection or a 5xx gets no `transaction_log` row, because the command may still have committed.
 - Record the error code and HTTP status the backend actually returns, so the log stays correct if the error handling changes (#52).
+- Recording never changes the API's answer. Without `DATABASE_URL` nothing is recorded, and when a write fails the error is logged and the API still returns the ledger's result.
 - Store full party ids; derive the short name from the part before `::` when exporting.
 - A trade's settlement time is the `effectiveAt` of its `Accept` transaction.
 - `notional` is the cash moved, so only a committed `APPROVE` has one, and `currency` names its unit (`MOCK-CASH`, not USD).
@@ -213,6 +215,7 @@ backend/db.py                     PostgreSQL connection pool and queries (psycop
 backend/fee_model.py              fee estimate per ledger command (docs/fee-assumptions.md)
 backend/transaction_logger.py     transaction_log rows from ledger replies
 backend/export.py                 CSV and JSON export of transaction_log for the research note
+backend/recording.py              records each state-changing API request in PostgreSQL
 backend/tests/                    pytest: API, client and model tests, plus Canton tests (marker `integration`) and PostgreSQL tests (marker `database`)
 db/migrations/                    SQL schema, applied on the database's first start (see db/README.md)
 frontend/                         React + TypeScript dashboard; the mock adapter is in src/mocks/
@@ -223,7 +226,7 @@ docs/fee-assumptions.md           fee model parameters with sources and dates
 docker-compose.yml                PostgreSQL
 ```
 
-Planned: `samples/` (`settlements.json`, and `transaction_log.csv` written by `backend/export.py` once the API logs real runs) and seed and reset scripts (#46).
+Planned: `samples/` (`settlements.json`, and `transaction_log.csv` written by `backend/export.py` from a recorded sandbox run) and seed and reset scripts (#46).
 
 ## Commands
 
@@ -240,6 +243,7 @@ bash scripts/setup_canton.sh
 # Backend, Python 3.11+
 cd backend && python3.11 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
 backend/.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload   # from the repo root; Swagger UI at /docs
+DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000   # also records requests in PostgreSQL
 backend/.venv/bin/pytest -q                                                         # Canton and PostgreSQL tests are skipped
 TEST_DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/pytest -q -m database   # uses its own schema, then drops it
 DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/python -m backend.export --out transaction_log.csv   # research export; --format json for JSON
