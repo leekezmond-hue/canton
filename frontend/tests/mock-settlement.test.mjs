@@ -8,7 +8,7 @@ import { createMockApi } from '../src/mocks/api.ts'
 const fixture = JSON.parse(await readFile(new URL('../src/mocks/data/settlement.json', import.meta.url), 'utf8'))
 const at = '2026-12-14T01:00:00Z'
 const command = (action, bank = 'BankB', extra = {}) => ({
-  action, bank, tradeId: fixture.seed.trade.tradeId, requestId: 'test-request', ...extra,
+  action, bank, tradeId: fixture.seed.trades[0].tradeId, requestId: 'test-request', ...extra,
 })
 const balance = (state, bank, instrument) => state.holdings[bank].find(item => item.instrument === instrument).amount
 const reserved = state => state.holdings.BankA.find(item => item.instrument === 'MOCK-BOND').locked
@@ -28,7 +28,7 @@ test('JSON examples match the agreed balances, reservations and trade states', a
   for (const [id, status, balances, locked] of cases) {
     await t.test(id, () => {
       const state = createScenario(fixture, id)
-      assert.equal(state.trade.status, status)
+      assert.equal(state.trades[0].status, status)
       assert.deepEqual(snapshot(state), balances)
       assert.equal(reserved(state), locked)
       assert.equal(state.lastError?.errorCode ?? null, id === 'insufficient' ? 'E_INSUFFICIENT_FUNDS' : null)
@@ -41,8 +41,8 @@ test('approval exchanges both assets and leaves the original state untouched', (
   const unchanged = structuredClone(before)
   const { state, result } = applyAction(before, command('approve'), at)
   assert.equal(result.ok, true)
-  assert.equal(state.trade.status, 'SETTLED')
-  assert.equal(state.trade.settledAt, at)
+  assert.equal(state.trades[0].status, 'SETTLED')
+  assert.equal(state.trades[0].settledAt, at)
   assert.deepEqual(snapshot(state), ['0', '500', '100', '0'])
   assert.equal(reserved(state), false)
   assert.equal(state.auditEvents.at(-1).outcome, 'OK')
@@ -56,8 +56,8 @@ test('insufficient funds records a failed attempt, without closing the trade or 
   assert.equal(result.ok, false)
   assert.equal(result.error.status, 'FAILED')
   assert.equal(result.error.errorCode, 'E_INSUFFICIENT_FUNDS')
-  assert.equal(state.trade.status, 'PENDING_APPROVAL')
-  assert.equal(state.trade.settledAt, null)
+  assert.equal(state.trades[0].status, 'PENDING_APPROVAL')
+  assert.equal(state.trades[0].settledAt, null)
   assert.deepEqual(state.holdings, before.holdings)
   assert.equal(reserved(state), true)
   assert.equal(state.auditEvents.at(-1).outcome, 'E_INSUFFICIENT_FUNDS')
@@ -69,7 +69,7 @@ test('rejecting or withdrawing after a failed attempt unlocks bonds and preserve
       const before = createScenario(fixture, 'insufficient')
       const { state, result } = applyAction(before, command(action, action === 'withdraw' ? 'BankA' : 'BankB', { reason: '  Price too high  ' }), at)
       assert.equal(result.ok, true)
-      assert.equal(state.trade.status, action === 'reject' ? 'REJECTED' : 'WITHDRAWN')
+      assert.equal(state.trades[0].status, action === 'reject' ? 'REJECTED' : 'WITHDRAWN')
       assert.deepEqual(snapshot(state), ['100', '0', '0', '400'])
       assert.equal(reserved(state), false)
       assert.equal(state.lastError, null)
@@ -86,7 +86,7 @@ test('the mock adapter rejects the wrong bank for each action', () => {
     assert.equal(result.ok, false)
     assert.equal(result.error.errorCode, 'E_UNAUTHORIZED')
     assert.deepEqual(state.holdings, before.holdings)
-    assert.deepEqual(state.trade, before.trade)
+    assert.deepEqual(state.trades[0], before.trades[0])
   }
 })
 
@@ -98,7 +98,7 @@ test('closed trades cannot be settled, rejected or withdrawn a second time', () 
       assert.equal(result.ok, false)
       assert.equal(result.error.errorCode, 'E_TRADE_NOT_PENDING')
       assert.deepEqual(state.holdings, before.holdings)
-      assert.deepEqual(state.trade, before.trade)
+      assert.deepEqual(state.trades[0], before.trades[0])
     }
   }
 })
@@ -113,7 +113,7 @@ test('each bank view returns only its own holdings, with no mutable state refere
     view.holdings[0].amount = '999'
     view.trade.status = 'SETTLED'
     view.auditEvents.length = 0
-    assert.equal(state.trade.status, 'PENDING_APPROVAL')
+    assert.equal(state.trades[0].status, 'PENDING_APPROVAL')
     assert.equal(state.auditEvents.length, 2)
     assert.notEqual(state.holdings[bank][0].amount, '999')
   }
@@ -127,8 +127,8 @@ test('decimal balances stay exact, including fractional settlement amounts', () 
   assert.throws(() => subtractAmounts('0.1', '0.2'))
   assert.throws(() => addAmounts('1e3', '1'))
   const source = createScenario(fixture, 'pending')
-  source.trade.bondLeg.quantity = '0.1'
-  source.trade.cashLeg.amount = '0.2'
+  source.trades[0].bondLeg.quantity = '0.1'
+  source.trades[0].cashLeg.amount = '0.2'
   source.holdings.BankA[0].amount = '0.1'
   source.holdings.BankB[1].amount = '0.3'
   const { state } = applyAction(source, command('approve'), at)
@@ -142,7 +142,7 @@ test('missing seller funds cannot cause a partial exchange', () => {
   assert.equal(result.ok, false)
   assert.equal(result.error.errorCode, 'E_LEDGER_ERROR')
   assert.deepEqual(state.holdings, source.holdings)
-  assert.equal(state.trade.status, 'PENDING_APPROVAL')
+  assert.equal(state.trades[0].status, 'PENDING_APPROVAL')
 })
 
 test('concurrent retries with one request ID settle once and replay the original result', async () => {

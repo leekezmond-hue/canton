@@ -4,6 +4,8 @@ Context for coding agents (Codex, Claude Code, Cursor, GitHub Copilot and others
 
 Last updated: 17 Dec 2026. The timeline and task split follow the team's master plan as of 17 Dec 2026. The code facts describe `main` after PR #79.
 
+Frontend update in the tasks #25–28 branch: the mock dashboard starts at **Ready to propose** as Bank A. A form selects a whole owned, unlocked bond holding and a total cash payment, then creates a pending trade with a reservation. `Holding.owner`, `E_WRONG_ASSET` and `E_ASSET_LOCKED` are supported. The pending list filters by party and status, with per-trade detail and refresh. Buyer approval/rejection confirmations are tied to a trade ID, preserve errors and reuse keys for uncertain retries. A separate two-proposal fixture uses whole 60- and 40-bond holdings totalling the same 100 bonds. The holdings dashboard groups exact-owned holdings by asset and issuer, shows total/available/reserved amounts with BigInt arithmetic, and exposes individual owner/contract records. Balances reload after decisions; failed reads never display zero balances. Requests use nested legs, omit seller identity and keep amounts as decimal strings. It is still mock-backed; full party-ID mapping and HTTP wiring (#41) remain separate work. See `frontend/README.md` for checks and `docs/frontend-mock-api.md` for the adapter contract.
+
 ## What this project is
 
 A team project for the NUS Fintech Society Blockchain Club, with two halves:
