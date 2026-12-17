@@ -2,7 +2,8 @@
 
 Context for coding agents (Codex, Claude Code, Cursor, GitHub Copilot and others) and for people working in this repository. Claude Code loads this file through `CLAUDE.md`. If your assistant cannot read the repository, such as the ChatGPT app, paste or upload this file at the start of the conversation. Keep it short and current: update it in the same PR whenever a decision below changes.
 
-Last updated: 11 Dec 2026. The timeline and task split follow the team's master plan as of 9 Dec 2026.
+Last updated: 11 Dec 2026. The timeline and task split follow the team's master plan as of 9 Dec 2026
+
 
 ## What this project is
 
@@ -28,6 +29,24 @@ The build must show:
 | Research | Dex | Research note (not in this repo); specifies the data the quantitative exhibit needs; consumes `transaction_log` exports |
 
 The team plan gives every backend task to Kezmond and Tanmay together. How they divide that work between them is up to the two of them.
+
+## Project requirements
+
+The official build plan is located at:
+docs/specifications/canton-settlement-build-plan.md
+
+Read the relevant sections before modifying project code.
+
+Section 3 defines settlement scenarios and failure cases.
+Section 5 defines the system architecture and workflow.
+Section 6 defines API, ledger, database and output requirements.
+
+docs/api-contract.md documents the current API contract.
+
+If the implementation differs from the build plan,
+report the discrepancy before making breaking changes.
+
+Do not silently modify agreed frontend/backend interfaces.
 
 ## Settlement scenario
 
