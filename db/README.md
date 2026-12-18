@@ -111,7 +111,7 @@ DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/
 - **No `DATABASE_URL`:** the API runs as before and records nothing. It logs a warning at startup.
 - **PostgreSQL unreachable at startup:** if `DATABASE_URL` is set but PostgreSQL does not accept a connection within 10 seconds, the API stops with an error rather than running without its audit trail.
 - **A write fails later:** the error is logged and the API still returns the ledger's result, because the ledger is the source of truth. None of that request's rows are stored.
-- **Sandbox restarts:** clear the tables whenever you restart the sandbox (see below). Otherwise a trade id reused after the restart can meet the old trade's row. If that trade was already closed, the write fails and none of that request's rows are stored.
+- **Sandbox restarts:** clear the tables whenever you restart the sandbox, for example with `scripts/reset_demo.sh` (see below). Otherwise a trade id reused after the restart can meet the old trade's row. If that trade was already closed, the write fails and none of that request's rows are stored.
 
 ## Export for the research note
 
@@ -158,10 +158,22 @@ docker compose up -d db
 
 Name a new file with the next number, such as `005_what_it_changes.sql`, and never edit a migration that has already been merged.
 
-## Clear the data between demo runs
+## Reset the demo
+
+`scripts/reset_demo.sh` puts the ledger and the database back to the demo's starting state. Restart the sandbox first (Ctrl+C in its terminal, then the same `dpm sandbox` command), because only a restart clears its contracts and trade history. Then, from the repository root:
+
+```bash
+bash scripts/reset_demo.sh        # happy path: BankA 100 MOCK-BOND, BankB 500 MOCK-CASH
+bash scripts/reset_demo.sh f2     # F2 variant: BankB starts with 400 MOCK-CASH
+```
+
+- It refuses a sandbox that has already been set up, rather than issuing a second set of starting holdings.
+- It then empties `audit_events`, `transaction_log`, `trades` and `idempotency_keys` if the docker compose database is running, and runs `scripts/setup_canton.sh`.
+- Setup writes the new party ids to the state file. The API reads that file on every request, so it does not need a restart.
+- Like the setup script, it needs bash, curl and jq.
+
+To empty the tables without touching the ledger:
 
 ```bash
 docker compose exec -T db psql -U canton -d canton -c "TRUNCATE audit_events, transaction_log, trades, idempotency_keys"
 ```
-
-The seed/reset scripts in Phase 3 (#46) will replace this.
