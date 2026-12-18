@@ -9,6 +9,8 @@ api_url="${CANTON_JSON_API_URL:-http://127.0.0.1:7575}"
 dar_path="${CANTON_DAR_PATH:-$repo_root/daml/.daml/dist/canton-settlement-0.1.0.dar}"
 state_file="${CANTON_STATE_FILE:-${TMPDIR:-/tmp}/canton-settlement-parties.json}"
 user_id="${CANTON_USER_ID:-dev-setup}"
+# BankB's starting cash. The F2 variant uses 400.0 (scripts/reset_demo.sh f2).
+cash_quantity="${CANTON_SETUP_CASH:-500.0}"
 
 if [[ -n "${DPM_BIN:-}" ]]; then
   dpm_bin="$DPM_BIN"
@@ -105,14 +107,14 @@ has_bond="$(jq -r --arg issuer "$bond_issuer" --arg owner "$bank_a" '
             and .createArgument.lockedFor == null)] | length
 ' <<<"$active_contracts")"
 
-has_cash="$(jq -r --arg issuer "$cash_issuer" --arg owner "$bank_b" '
+has_cash="$(jq -r --arg issuer "$cash_issuer" --arg owner "$bank_b" --arg quantity "$cash_quantity" '
   [.[] | .contractEntry.JsActiveContract.createdEvent
    | select(.packageName == "canton-settlement")
    | select(.templateId | endswith(":CantonSettlement:CashHolding"))
    | select(.createArgument.issuer == $issuer
             and .createArgument.owner == $owner
             and .createArgument.instrument == "MOCK-CASH"
-            and .createArgument.quantity == "500.0000000000")]
+            and (.createArgument.quantity | tonumber) == ($quantity | tonumber))]
   | length
 ' <<<"$active_contracts")"
 
@@ -147,10 +149,10 @@ fi
 
 if [[ "$has_cash" == "0" ]]; then
   submit_create "setup-cash-$run_id" "$cash_issuer" "CashHolding" \
-    "$(jq -cn --arg issuer "$cash_issuer" --arg owner "$bank_b" \
-      '{issuer:$issuer,owner:$owner,instrument:"MOCK-CASH",quantity:"500.0"}')"
+    "$(jq -cn --arg issuer "$cash_issuer" --arg owner "$bank_b" --arg quantity "$cash_quantity" \
+      '{issuer:$issuer,owner:$owner,instrument:"MOCK-CASH",quantity:$quantity}')"
 else
-  echo "Existing 500 MOCK-CASH holding found; skipping cash issuance"
+  echo "Existing ${cash_quantity%.0} MOCK-CASH holding found; skipping cash issuance"
 fi
 
 jq -n \

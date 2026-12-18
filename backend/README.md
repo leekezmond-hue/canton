@@ -121,7 +121,9 @@ bash scripts/setup_canton.sh
 That script creates `BankA`, `BankB`, `BondIssuer` and `CashIssuer` when they
 do not already exist, then creates 100 `MOCK-BOND` for BankA and 500
 `MOCK-CASH` for BankB if matching active holdings are absent. It writes the
-actual party IDs and DAR package ID to its temporary state file.
+actual party IDs and DAR package ID to its temporary state file. Set
+`CANTON_SETUP_CASH=400.0` to give BankB 400 `MOCK-CASH` instead, for the F2
+variant.
 
 Start FastAPI from the repository root:
 
@@ -312,7 +314,9 @@ holdings; it is not a reset. Once a settlement consumes the original BankA
 bond and BankB cash, rerunning setup can issue another `100 MOCK-BOND` and
 `500 MOCK-CASH`. Repeated setup after settlements can therefore increase
 active mock-asset supply. Starting a fresh in-memory sandbox removes all
-ledger state.
+ledger state. To return to the starting state, restart the sandbox and run
+`bash scripts/reset_demo.sh` (or `bash scripts/reset_demo.sh f2`), which also
+clears the PostgreSQL tables; see "Reset the demo" in `db/README.md`.
 
 ## Errors
 

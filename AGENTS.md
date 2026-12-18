@@ -69,7 +69,7 @@ The build plan was written before the code. Where the two differ, the team follo
 
 Parties: `BankA`, `BankB`, `BondIssuer`, `CashIssuer`. Two issuers is deliberate: with one issuer for both assets, that issuer could do the swap in its own database, which weakens the "is a blockchain needed" case.
 
-Starting balances: happy path is BankA 100 BOND and BankB 500 CASH. In the F2 variant, BankB has 400 CASH. `scripts/setup_canton.sh` creates only the happy-path balances; the integration tests seed the F2 variant themselves.
+Starting balances: happy path is BankA 100 BOND and BankB 500 CASH. In the F2 variant, BankB has 400 CASH. `scripts/reset_demo.sh` seeds either set on a freshly restarted sandbox (`f2` for the variant); the integration tests seed their own.
 
 ### Failure cases (each must be demonstrable and logged)
 
@@ -220,13 +220,14 @@ backend/tests/                    pytest: API, client and model tests, plus Cant
 db/migrations/                    SQL schema, applied on the database's first start (see db/README.md)
 frontend/                         React + TypeScript dashboard; the mock adapter is in src/mocks/
 scripts/setup_canton.sh           allocates the four parties and issues the starting holdings
+scripts/reset_demo.sh             on a restarted sandbox: empties the PostgreSQL tables, then runs setup (happy path or F2)
 docs/api-contract.md              current interface between Daml, FastAPI and React
 docs/specifications/              the build plan
 docs/fee-assumptions.md           fee model parameters with sources and dates
 docker-compose.yml                PostgreSQL
 ```
 
-Planned: `samples/` (`settlements.json`, and `transaction_log.csv` written by `backend/export.py` from a recorded sandbox run) and seed and reset scripts (#46).
+Planned: `samples/` (`settlements.json`, and `transaction_log.csv` written by `backend/export.py` from a recorded sandbox run).
 
 ## Commands
 
@@ -239,6 +240,7 @@ dpm sandbox --ledger-api-port 6865 --json-api-port 7575 --dar .daml/dist/canton-
 
 # Parties and starting holdings, from the repo root (needs bash, curl and jq)
 bash scripts/setup_canton.sh
+bash scripts/reset_demo.sh       # after restarting the sandbox: also empties the PostgreSQL tables; add f2 for the F2 variant
 
 # Backend, Python 3.11+
 cd backend && python3.11 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
@@ -259,7 +261,7 @@ cd frontend && npm test
 
 - If the sandbox's internal ports clash, use the longer command in `backend/README.md`.
 - Integration tests change ledger state, so they run against a separate sandbox on port 7576, never 7575. See `backend/README.md`.
-- The sandbox keeps its state until it restarts, and a restart wipes every party and contract. Run `setup_canton.sh` again after a restart. Running it again without a restart can issue extra starting holdings.
+- The sandbox keeps its state until it restarts, and a restart wipes every party and contract. After a restart, run `reset_demo.sh`, or `setup_canton.sh` if you do not use PostgreSQL. Running setup again without a restart can issue extra starting holdings, so `reset_demo.sh` refuses a sandbox that has already been set up.
 - On Windows, run the shell commands in Git Bash or WSL. A Windows virtual environment keeps its programs in `.venv/Scripts/` instead of `.venv/bin/`, and `requirements.txt` skips `uvloop` there because it does not support Windows.
 
 ## Rules for working in this repo
