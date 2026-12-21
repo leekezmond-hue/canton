@@ -85,6 +85,8 @@ The PostgreSQL tests in `backend/tests/test_db.py` and `backend/tests/test_api_r
 TEST_DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/pytest -q -m database
 ```
 
+`backend/tests/test_canton_recording.py` sends the demo cases through the API to a disposable Canton sandbox and checks the rows each one records from Canton's real replies (#44 and #45): the happy path, F1, F2 both ways, F4, F5 and F6. F3 is missing because the API has no withdraw route. These tests also need the sandbox on port 7576 and the integration variables in `backend/README.md`, and are skipped without them. A timeout or a 5xx cannot be produced on demand on the sandbox, so only the fake-ledger tests in `test_api_recording.py` cover those rows.
+
 ## Recording from the API
 
 When `DATABASE_URL` is set, the API opens the database at startup and records every `POST` to `/api/trades`, `/approve` and `/reject` (and their old `/settlements` paths) once its outcome is known. `backend/recording.py` writes the rows for one request in one transaction:

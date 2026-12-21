@@ -82,7 +82,7 @@ Starting balances: happy path is BankA 100 BOND and BankB 500 CASH. In the F2 va
 | F5 | Approve request sent twice with the same key | Stored result returned with `replayed: true`; no second settlement | `E_DUPLICATE_REQUEST` (409) only when the key is reused for a different request | Works, but records are in memory |
 | F6 | Reserved bonds used in a second proposal | Proposal refused | `E_WRONG_ASSET` (422) through the API; `E_ASSET_LOCKED` inside Daml | Works. The API refuses before submitting |
 
-Also demonstrated: **transaction privacy** (a bank that isn't party to the trade sees none of its contracts) and the **audit trail**: every state-changing request is recorded in `audit_events` when `DATABASE_URL` is set (#43), and #44 checks each failure case.
+Also demonstrated: **transaction privacy** (a bank that isn't party to the trade sees none of its contracts) and the **audit trail**: every state-changing request is recorded in `audit_events` when `DATABASE_URL` is set (#43). `backend/tests/test_canton_recording.py` checks the rows each case records against a real sandbox (#44 and #45); F3 is not covered because it has no API route yet.
 
 Statuses: `PENDING_APPROVAL` → `SETTLED` | `REJECTED` | `WITHDRAWN`. They are backend values, not Daml fields: the backend derives them from the ledger history of each `TradeProposal`. A failed approval is logged as an attempt and leaves the trade `PENDING_APPROVAL`.
 
@@ -259,6 +259,7 @@ cd frontend && npm install && npm run dev
 cd frontend && npm test
 ```
 
+- The sandbox needs an OpenJDK build such as Temurin 17 in `JAVA_HOME`. Under Oracle's JDK every ledger command fails with HTTP 500 (see `backend/README.md`).
 - If the sandbox's internal ports clash, use the longer command in `backend/README.md`.
 - Integration tests change ledger state, so they run against a separate sandbox on port 7576, never 7575. See `backend/README.md`.
 - The sandbox keeps its state until it restarts, and a restart wipes every party and contract. After a restart, run `reset_demo.sh`, or `setup_canton.sh` if you do not use PostgreSQL. Running setup again without a restart can issue extra starting holdings, so `reset_demo.sh` refuses a sandbox that has already been set up.

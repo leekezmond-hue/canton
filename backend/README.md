@@ -101,6 +101,12 @@ dpm sandbox --ledger-api-port 6865 --json-api-port 7575 \
   --dar .daml/dist/canton-settlement-0.1.0.dar
 ```
 
+The sandbox runs on Java and needs an OpenJDK build, such as Eclipse Temurin
+17, found through `JAVA_HOME`. Under Oracle's JDK it starts, but every ledger
+command fails with HTTP 500, and `daml/log/canton.log` shows `The JCE Provider
+... is not signed`: Oracle's Java refuses to load the unsigned BouncyCastle
+library that Canton bundles.
+
 If an internal Canton port is occupied, assign distinct local internal ports
 while retaining the application-facing ports:
 
@@ -417,6 +423,38 @@ this review:
 The suite allocates unique parties and trade IDs for each test. Stop the
 isolated sandbox after the run. The reported run left the regular sandbox on
 7575 unchanged.
+
+### Recording tests
+
+`backend/tests/test_canton_recording.py` sends the demo cases through the API
+to the same disposable sandbox with recording on, and checks the `trades`,
+`transaction_log` and `audit_events` rows written from Canton's replies (#44
+and #45). It also needs `TEST_DATABASE_URL` (see `db/README.md`). The API
+under test records into the test's own schema, which is dropped afterwards:
+
+```bash
+TEST_DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton \
+RUN_CANTON_INTEGRATION=1 \
+CANTON_INTEGRATION_ISOLATED=1 \
+CANTON_TEST_JSON_API_URL=http://127.0.0.1:7576 \
+CANTON_TEST_PACKAGE_ID=<package-id-loaded-into-the-isolated-sandbox> \
+CANTON_TEST_USER_ID=canton-integration-tests \
+backend/.venv/bin/pytest -q backend/tests/test_canton_recording.py
+```
+
+| Test | Case |
+| --- | --- |
+| `test_a_settlement_is_recorded_from_cantons_replies` | Happy path |
+| `test_a_rejection_is_recorded` | F1 |
+| `test_too_little_cash_is_refused_before_the_ledger` | F2 through the API |
+| `test_a_command_canton_refuses_is_logged_and_moves_nothing` | F2 on the ledger, with a named `cashHoldingId` |
+| `test_the_seller_cannot_approve` | F4 |
+| `test_a_replay_settles_once_and_a_reused_key_is_refused` | F5 |
+| `test_reserved_bonds_cannot_be_proposed_again` | F6 through the API |
+
+F3 has no test because the API has no withdraw route yet. On 21 Dec 2026 all
+seven passed against SDK 3.8.0 on Windows, and the whole suite run with both
+the sandbox and the database gave 110 passed and none skipped.
 
 The live test must not be described as a MainNet or real-funds test. The
 current implementation has no MainNet, DevNet or real asset configuration.
