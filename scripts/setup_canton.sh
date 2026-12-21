@@ -51,11 +51,14 @@ fi
 template_prefix="$package_id:CantonSettlement"
 run_id="$(date +%s)-$$"
 
+# filter-party matches by prefix, so BankA would also find BankA-integration-...
+# parties from the isolated integration tests. Only the exact name counts.
 party_for_hint() {
   local hint="$1"
   curl -fsS -G "$api_url/v2/parties" \
     --data-urlencode "filter-party=$hint" \
-    | jq -r '.partyDetails[0].party // empty'
+    | jq -r --arg prefix "$hint::" \
+      'first(.partyDetails[]?.party | select(startswith($prefix))) // empty'
 }
 
 ensure_party() {
