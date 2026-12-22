@@ -1551,3 +1551,25 @@ textarea {
     background:white;
   }
 }
+.trade-selector {
+  display:flex;
+  flex-wrap:wrap;
+  gap:10px;
+  align-items:center;
+  font-size:13px;
+  font-weight:600;
+}
+.trade-selector select {
+  min-width:0;
+  max-width:100%;
+  flex:1;
+  padding:9px;
+  border:1px solid var(--line);
+  border-radius:6px;
+  background:white;
+  color:var(--ink);
+}
+.trade-facts time {
+  overflow-wrap:anywhere;
+  font-size:12px;
+}

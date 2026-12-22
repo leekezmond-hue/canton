@@ -4,20 +4,22 @@ import { formatAmount, isPositiveAmount, pricePerUnit } from '../lib/amounts.ts'
 import { errorLabels } from '../lib/errors.ts'
 import { validateProposal } from '../lib/proposal.ts'
 import type { ProposalFieldErrors, ProposalFields } from '../lib/proposal.ts'
-import type { ApiError, Bank, Holding, ProposalRequest, ProposalResult } from '../types.ts'
+import type { ApiError, Bank, Holding, ProposalRequest, ProposalFeedback } from '../types.ts'
 import { bankName } from './Dashboard.tsx'
 
-export function ProposalDialog({ bank, holdings, busy, onConfirm, onClose }: {
+export function ProposalDialog({ bank, holdings, busy, mock = true, onConfirm, onClose }: {
   bank: Bank
   holdings: Holding[]
   busy: boolean
-  onConfirm: (request: ProposalRequest, requestId: string) => Promise<ProposalResult | null>
+  mock?: boolean
+  onConfirm: (request: ProposalRequest, requestId: string) => Promise<ProposalFeedback | null>
   onClose: () => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const cashInput = useRef<HTMLInputElement>(null)
   const submitting = useRef(false)
-  const previousRequest = useRef<{ signature: string; id: string } | null>(null)
+  const previousRequest = useRef<{ body: ProposalRequest; id: string } | null>(null)
+  const [retrySameRequest, setRetrySameRequest] = useState(false)
   const bonds = holdings.filter(item => item.owner === bank && item.instrument === 'MOCK-BOND' && isPositiveAmount(item.amount))
   const available = bonds.filter(item => !item.locked)
   const [fields, setFields] = useState<ProposalFields>(() => ({ buyer: bank === 'BankA' ? 'BankB' : 'BankA', bondHoldingId: available[0]?.contractId ?? '', cashAmount: '500' }))
@@ -42,26 +44,32 @@ export function ProposalDialog({ bank, holdings, busy, onConfirm, onClose }: {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy || submitting.current) return
-    const validation = validateProposal(fields, bank, holdings)
-    if (!validation.ok) {
-      setFieldErrors(validation.fields)
-      setFailure(validation.error ?? null)
-      const first = Object.keys(validation.fields)[0]
-      requestAnimationFrame(() => document.getElementById(`proposal-${first}`)?.focus())
-      return
+    let request = retrySameRequest ? previousRequest.current : null
+    if (!request) {
+      const validation = validateProposal(fields, bank, holdings)
+      if (!validation.ok) {
+        setFieldErrors(validation.fields)
+        setFailure(validation.error ?? null)
+        const first = Object.keys(validation.fields)[0]
+        requestAnimationFrame(() => document.getElementById(`proposal-${first}`)?.focus())
+        return
+      }
+      request = { body: structuredClone(validation.request), id: crypto.randomUUID() }
+      previousRequest.current = request
     }
     setFieldErrors({})
     setFailure(null)
-    const signature = JSON.stringify(validation.request)
-    const request = previousRequest.current?.signature === signature ? previousRequest.current : { signature, id: crypto.randomUUID() }
-    previousRequest.current = request
     submitting.current = true
     try {
-      const result = await onConfirm(validation.request, request.id)
+      const result = await onConfirm(request.body, request.id)
       if (result?.ok) {
         onClose()
         requestAnimationFrame(() => document.getElementById('trade-status')?.focus())
-      } else if (result) setFailure(result.error)
+      } else if (result) {
+        setFailure(result.error)
+        setRetrySameRequest(Boolean(result.retrySameRequest))
+        if (!result.retrySameRequest) previousRequest.current = null
+      }
     } finally { submitting.current = false }
   }
 
@@ -78,12 +86,12 @@ export function ProposalDialog({ bank, holdings, busy, onConfirm, onClose }: {
         <div className="proposal-fields">
           <div className="form-field"><label htmlFor="proposal-seller">Seller</label><input id="proposal-seller" readOnly value={bankName(bank)} /><small>Uses the selected bank.</small></div>
           <div className="form-field"><label htmlFor="proposal-buyer">Buyer</label>
-            <select id="proposal-buyer" disabled={busy} value={fields.buyer} onChange={event => change('buyer', event.target.value)} aria-invalid={Boolean(fieldErrors.buyer)} aria-describedby={fieldErrors.buyer ? 'buyer-error' : undefined}>
+            <select id="proposal-buyer" disabled={busy || retrySameRequest} value={fields.buyer} onChange={event => change('buyer', event.target.value)} aria-invalid={Boolean(fieldErrors.buyer)} aria-describedby={fieldErrors.buyer ? 'buyer-error' : undefined}>
               <option value={bank === 'BankA' ? 'BankB' : 'BankA'}>{bankName(bank === 'BankA' ? 'BankB' : 'BankA')}</option>
             </select>{fieldErrors.buyer && <span className="field-error" id="buyer-error">{fieldErrors.buyer}</span>}
           </div>
           <div className="form-field form-field-wide"><label htmlFor="proposal-bondHoldingId">Bond holding</label>
-            <select id="proposal-bondHoldingId" disabled={busy} value={fields.bondHoldingId} onChange={event => change('bondHoldingId', event.target.value)} aria-invalid={Boolean(fieldErrors.bondHoldingId)} aria-describedby="bond-hint bond-error">
+            <select id="proposal-bondHoldingId" disabled={busy || retrySameRequest} value={fields.bondHoldingId} onChange={event => change('bondHoldingId', event.target.value)} aria-invalid={Boolean(fieldErrors.bondHoldingId)} aria-describedby="bond-hint bond-error">
               <option value="">Choose a holding</option>
               {bonds.map(item => <option key={item.contractId} value={item.contractId} disabled={item.locked}>{formatAmount(item.amount)} MOCK-BOND · {item.issuer} · {item.contractId}{item.locked ? ' (reserved)' : ''}</option>)}
             </select>
@@ -92,17 +100,17 @@ export function ProposalDialog({ bank, holdings, busy, onConfirm, onClose }: {
           </div>
           <div className="form-field"><label htmlFor="proposal-quantity">Bond quantity</label><input id="proposal-quantity" readOnly value={selected ? formatAmount(selected.amount) : '—'} /><small>Issued by {selected?.issuer ?? 'BondIssuer'}.</small></div>
           <div className="form-field"><label htmlFor="proposal-cashAmount">Total payment · MOCK-CASH</label>
-            <input ref={cashInput} id="proposal-cashAmount" type="text" inputMode="decimal" autoComplete="off" maxLength={29} value={fields.cashAmount} onChange={event => change('cashAmount', event.target.value)} disabled={busy} aria-invalid={Boolean(fieldErrors.cashAmount)} aria-describedby="cash-hint cash-error" />
+            <input ref={cashInput} id="proposal-cashAmount" type="text" inputMode="decimal" autoComplete="off" maxLength={29} value={fields.cashAmount} onChange={event => change('cashAmount', event.target.value)} disabled={busy || retrySameRequest} aria-invalid={Boolean(fieldErrors.cashAmount)} aria-describedby="cash-hint cash-error" />
             <small id="cash-hint">Issued by CashIssuer. Enter the total for all bonds.</small><span className="field-error" id="cash-error">{fieldErrors.cashAmount}</span>
           </div>
         </div>
         <div className="proposal-summary" aria-live="polite"><span>Price per bond</span><strong>{price ? `${price.approximate ? '≈ ' : ''}${formatAmount(price.amount)} MOCK-CASH` : '—'}</strong></div>
-        {!available.length && <div className="error" role="status"><strong>{errorLabels[unavailableCode]}</strong><p>{bonds.length ? 'Resolve the existing proposal or load “Ready to propose” to start a fresh example.' : 'This bank has no bonds available to sell.'}</p><span className="error-code mono">{unavailableCode}</span></div>}
-        {failure && <div className="error" role="alert"><strong>{errorLabels[failure.errorCode]}</strong><p>{failure.message}</p><span className="error-code mono">{failure.errorCode}</span></div>}
-        <p className="dialog-disclaimer">Mock demo · Creating a proposal reserves bonds. Cash moves only after buyer approval.</p>
+        {!available.length && <div className="error" role="status"><strong>{errorLabels[unavailableCode]}</strong><p>{bonds.length ? 'Resolve the existing proposals, then refresh your holdings.' : 'This bank has no bonds available to sell.'}</p><span className="error-code mono">{unavailableCode}</span></div>}
+        {failure && <div className="error" role="alert"><strong>{retrySameRequest ? 'Outcome not confirmed' : errorLabels[failure.errorCode]}</strong><p>{failure.message}</p><span className="error-code mono">{failure.errorCode}</span></div>}
+        <p className="dialog-disclaimer">{mock ? 'Mock demo' : 'Local Canton demo'} · Creating a proposal reserves bonds. Cash moves only after buyer approval.</p>
         <div className="dialog-actions">
           <button type="button" className="btn" disabled={busy} onClick={onClose}>Cancel</button>
-          <button type="submit" className="btn primary" disabled={busy || !available.length}>{busy ? 'Creating…' : 'Create proposal'}</button>
+          <button type="submit" className="btn primary" disabled={busy || !available.length}>{busy ? 'Creating…' : retrySameRequest ? 'Retry same request' : 'Create proposal'}</button>
         </div>
       </form>
     </dialog>

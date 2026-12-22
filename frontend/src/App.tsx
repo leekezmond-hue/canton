@@ -5,7 +5,7 @@ import { PendingTrades } from './components/PendingTrades.tsx'
 import { HoldingsDashboard } from './components/HoldingsDashboard.tsx'
 import { ActivityTable, BankSelector, FeeEstimatePanel, SettlementProgress, TradeCard, bankName } from './components/Dashboard.tsx'
 import { Icon } from './components/Icon.tsx'
-import type { Trade, TradeAction } from './types.ts'
+import type { Bank, Holding, Trade, TradeAction } from './types.ts'
 import { useDashboard } from './useDashboard.ts'
 
 const navigation = [
@@ -18,12 +18,19 @@ const navigation = [
 ] as const
 
 export default function App() {
-  const dashboard = useDashboard()
-  const { bank, data, busy, loading, loadError } = dashboard
   const [activeSection, setActiveSection] = useState<string>('overview')
   const [decision, setDecision] = useState<{ action: TradeAction; trade: Trade } | null>(null)
-  const [proposalOpen, setProposalOpen] = useState(false)
-  const unavailable = busy || loading || Boolean(loadError)
+  const [proposal, setProposal] = useState<{ bank: Bank; holdings: Holding[] } | null>(null)
+  const dashboard = useDashboard(Boolean(decision || proposal))
+  const { bank, data, busy, loading, loadError, refreshing, pendingRequest } = dashboard
+  const mock = dashboard.mode === 'mock'
+  const unavailable = busy || loading || refreshing || pendingRequest || Boolean(loadError)
+  function openProposal() { if (!unavailable && data) setProposal({ bank, holdings: structuredClone(data.holdings) }) }
+
+  async function reviewTrade(id: string) {
+    await dashboard.selectTrade(id)
+    requestAnimationFrame(() => document.getElementById('trade-status')?.focus())
+  }
 
   function openDecision(action: TradeAction) {
     if (!unavailable && data?.trade) setDecision({ action, trade: structuredClone(data.trade) })
@@ -40,7 +47,7 @@ export default function App() {
           </a>
           <p className="nav-caption eyebrow">Workspace</p>
           <nav className="nav-list" aria-label="Dashboard sections">
-            {navigation.map(item => <a key={item.id} href={`#${item.id}`} className={activeSection === item.id ? 'active' : ''}
+            {navigation.filter(item => mock || (item.id !== 'activity' && item.id !== 'fees')).map(item => <a key={item.id} href={`#${item.id}`} className={activeSection === item.id ? 'active' : ''}
               aria-current={activeSection === item.id ? 'location' : undefined} onClick={() => setActiveSection(item.id)}>
               <Icon name={item.icon} />{item.label}
             </a>)}
@@ -55,17 +62,17 @@ export default function App() {
           <header className="topbar">
             <p className="breadcrumbs"><span>Workspace</span><span aria-hidden="true">/</span><span>Settlement overview</span></p>
             <span className="mobile-brand">canton / demo</span>
-            <div className="topbar-right"><span className="topbar-label">Mock data</span><span className="avatar" aria-label={bankName(bank)}>{bank === 'BankA' ? 'A' : 'B'}</span></div>
+            <div className="topbar-right"><span className="topbar-label">{mock ? 'Mock data' : 'FastAPI · Local Canton'}</span><span className="avatar" aria-label={bankName(bank)}>{bank === 'BankA' ? 'A' : 'B'}</span></div>
           </header>
           <main className="content" id="overview" tabIndex={-1}>
             <div className="page-heading">
               <div><h1>Settlement overview</h1><p>A bond-for-cash exchange between two institutions.</p></div>
               <div className="heading-actions">
-                <BankSelector bank={bank} disabled={busy} onChange={dashboard.selectBank} />
-                {bank === 'BankA' && <button type="button" className="btn primary" disabled={unavailable || !data} onClick={() => setProposalOpen(true)}>New proposal</button>}
+                <BankSelector bank={bank} disabled={busy || pendingRequest} onChange={dashboard.selectBank} />
+                {bank === 'BankA' && <button type="button" className="btn primary" disabled={unavailable || !data} onClick={openProposal}>New proposal</button>}
               </div>
             </div>
-            <div className="preview-bar">
+            {mock ? <div className="preview-bar">
               <p className="preview-intro"><strong>Mock demo</strong><span>No live transactions. Reloading resets data.</span></p>
               <div className="preview-control">
                 <label htmlFor="scenario">Load example</label>
@@ -78,33 +85,36 @@ export default function App() {
                 <button type="button" className="btn reset-button" disabled={busy || loading} onClick={dashboard.reset}>Reset</button>
               </div>
             </div>
+            : <div className="preview-bar"><p className="preview-intro"><strong>Local Canton demo</strong><span>Simulated assets · Automatic refresh every 5 seconds</span></p><span className="small muted">{refreshing ? 'Refreshing…' : 'FastAPI data'}</span></div>}
             {loadError && <div className="error load-error" role="alert"><p>{loadError}</p><button type="button" className="btn" disabled={busy || loading} onClick={dashboard.refresh}>Retry refresh</button></div>}
+            {pendingRequest && <div className="error" role="status"><p>A request is awaiting confirmation. Refresh to check its outcome, or retry with the original request ID.</p><button className="btn" type="button" disabled={busy || loading || refreshing} onClick={() => { void dashboard.retryPending() }}>Retry previous request</button></div>}
             {dashboard.notice && <p className="success-notice" role="status">{dashboard.notice}</p>}
-            <HoldingsDashboard bank={bank} holdings={data?.holdings ?? []} loading={loading} busy={busy} error={loadError} updatedAt={dashboard.updatedAt} onRefresh={dashboard.refresh} />
-            <PendingTrades trades={data?.pendingTrades ?? []} bank={bank} selectedId={data?.trade?.tradeId ?? null} disabled={busy || loading} loading={loading} error={loadError} onSelect={dashboard.selectTrade} onRefresh={dashboard.refresh} />
+            <HoldingsDashboard bank={bank} holdings={data?.holdings ?? []} loading={loading} busy={busy} refreshing={refreshing} partyIds={data?.partyIds} error={loadError} updatedAt={dashboard.updatedAt} onRefresh={dashboard.refresh} />
+            <PendingTrades trades={data?.pendingTrades ?? []} bank={bank} selectedId={data?.trade?.tradeId ?? null} disabled={busy || loading || refreshing || pendingRequest} loading={loading} error={loadError} onSelect={reviewTrade} onRefresh={dashboard.refresh} />
             {data && <>
               <div className="dashboard-grid">
                 <div className="main-column">
-                  {data.trade ? <TradeCard data={data} busy={unavailable} onAction={openDecision} /> : <section className="panel panel-inner empty-trade" id="trade" aria-labelledby="trade-title">
+                  {Boolean(data.trades?.length) && <label className="trade-selector">View trade<select value={data.trade?.tradeId ?? ''} disabled={unavailable} onChange={event => { void reviewTrade(event.target.value) }}><option value="" disabled>Select a trade</option>{data.trades?.map(trade => <option key={trade.tradeId} value={trade.tradeId}>{trade.tradeId} · {trade.status.toLowerCase().replaceAll('_', ' ')}</option>)}</select></label>}
+                  {data.trade ? <TradeCard data={data} allowWithdraw={mock} busy={unavailable} onAction={openDecision} /> : <section className="panel panel-inner empty-trade" id="trade" aria-labelledby="trade-title">
                     <span className="eyebrow">Start a trade</span>
                     <h2 id="trade-title">{data.pendingTrades.length ? 'Select a proposal' : 'No proposal selected'}</h2>
                     <p>{data.pendingTrades.length ? 'Choose Review from the pending trades list above.' : bank === 'BankA' ? 'Offer your bonds to Bank B in exchange for simulated cash.' : 'Switch to Bank A to create a proposal. You can return here to review it.'}</p>
-                    {bank === 'BankA' && <button type="button" className="btn primary" disabled={unavailable} onClick={() => setProposalOpen(true)}>New proposal</button>}
+                    {bank === 'BankA' && <button type="button" className="btn primary" disabled={unavailable} onClick={openProposal}>New proposal</button>}
                   </section>}
-                  <ActivityTable events={data.auditEvents} />
+                  {mock && <ActivityTable events={data.auditEvents} />}
                 </div>
                 <div className="rail">
                   <SettlementProgress data={data} />
-                  <FeeEstimatePanel estimate={data.feeEstimate} />
+                  {mock && data.feeEstimate && <FeeEstimatePanel estimate={data.feeEstimate} />}
                 </div>
               </div>
             </>}
-            <footer className="footer"><span>NUS FinTech Society · Canton settlement demo</span><span>Mock data · Local session only</span></footer>
+            <footer className="footer"><span>NUS FinTech Society · Canton settlement demo</span><span>{mock ? 'Mock data · Local session only' : 'FastAPI · Simulated assets on the local ledger'}</span></footer>
           </main>
         </div>
       </div>
-      {decision && <ActionDialog key={`${decision.trade.tradeId}:${decision.action}`} action={decision.action} trade={decision.trade} bank={bank} busy={busy} onConfirm={dashboard.act} onClose={() => setDecision(null)} />}
-      {proposalOpen && data && <ProposalDialog bank={bank} holdings={data.holdings} busy={busy} onConfirm={dashboard.propose} onClose={() => setProposalOpen(false)} />}
+      {decision && <ActionDialog key={`${decision.trade.tradeId}:${decision.action}`} mock={mock} action={decision.action} trade={decision.trade} bank={bank} busy={busy} onConfirm={dashboard.act} onClose={() => setDecision(null)} />}
+      {proposal && <ProposalDialog mock={mock} bank={proposal.bank} holdings={proposal.holdings} busy={busy} onConfirm={dashboard.propose} onClose={() => setProposal(null)} />}
     </>
   )
 }

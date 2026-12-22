@@ -1,13 +1,14 @@
 # Canton frontend
 
-Tasks #25–28 provide proposal creation, a pending trades view, buyer
-approval/rejection controls and a holdings dashboard in React + TypeScript. They use JSON fixtures and
-an in-memory mock API, independently of FastAPI, PostgreSQL and Canton. No
-credentials or environment variables are needed. Live API wiring remains #41.
+Issues **#41 and #42** connect the #25–28 dashboard to FastAPI by default.
+Proposals, approvals and rejections use real HTTP calls to the local Canton
+backend. Statuses and holdings refresh after decisions and every five seconds.
+The supplied `canton-main(4).zip` snapshot (22 December 2026) is the base.
 
-This delivery builds on `canton-main(3).zip` (main after PR #79) and the completed
-#25–27 implementation (local commit `f523671`). A newer GitHub revision could not
-be fetched in this environment. The archive includes all of that earlier work.
+See [frontend-api-integration.md](../docs/frontend-api-integration.md) for the
+full setup, identity contract, failure recovery, rehearsal and verification limits.
+Apply the included `backend/main.py` change and restart FastAPI: its new
+read-only `/api/me` endpoint supplies the exact demo party mapping.
 
 ## Run the dashboard
 
@@ -19,14 +20,25 @@ npm ci
 npm run dev
 ```
 
-Open <http://127.0.0.1:5173>. The dashboard starts as **Bank A**, ready to propose
-100 MOCK-BOND for 500 MOCK-CASH. If port 5173 is occupied, run
+First start and seed Canton and run FastAPI on port 8000 as described in the
+integration guide. Open <http://127.0.0.1:5173>. The dashboard starts as **Bank A**
+and reads the existing ledger state. A fresh happy-path setup has 100 bonds
+and a buyer with 500 cash. If port 5173 is occupied, run
 `npm run dev -- --port 5174` and use the URL Vite prints.
 
 The app includes a pending trades list, bank-specific holdings, trade details, confirmation dialogs,
-settlement progress, an activity log and a dated illustrative fee estimate.
+settlement progress and completed-trade selection. Activity and illustrative fee
+panels are available only in offline mock mode, since their HTTP read routes
+are not implemented.
 Only the selected bank's holdings are shown. The bank picker changes the demo
 perspective; it is not authentication.
+
+## Optional mock mode
+
+Copy `.env.example` to `.env.local`, set `VITE_DATA_MODE=mock`, and restart Vite
+for the fixture walkthroughs below. These examples do not call FastAPI. Default
+API mode never falls back to mock data and has no Reset or Withdraw button.
+Use the integration guide's rehearsal for the real local ledger workflow.
 
 ## Try the mock workflow
 
@@ -129,7 +141,8 @@ uncalibrated. Mock state changes do not prove Canton settlement or authorisation
 | `src/types.ts` | Shared TypeScript types; decimal amounts are strings |
 | `src/mocks/model.ts` | Pure mock transitions and bank-specific view projection |
 | `src/mocks/api.ts` | Async mock adapter, cancellation and duplicate-request handling |
-| `src/useDashboard.ts` | Loading, bank/scenario/trade selection, refresh and action state |
+| `src/useDashboard.ts`, `src/lib/dashboard-controller.ts` | API/mock selection, polling, read cancellation, confirmed snapshots and uncertain request recovery |
+| `src/api/http.ts` | FastAPI adapter, exact identity mapping, response validation, timeouts and error translation |
 | `src/components/` | Holdings, trade, timeline, activity, fees and confirmation dialog |
 | `src/components/ProposalDialog.tsx` | Proposal fields, validation feedback, submission and retry state |
 | `src/components/PendingTrades.tsx`, `src/components/ActionDialog.tsx` | Pending list and confirmations tied to a specific trade |
@@ -154,22 +167,21 @@ Run inside `frontend/`:
 
 | Command | Purpose |
 | --- | --- |
-| `npm test` | 61 checks; runs on Node 24 without installing packages |
+| `npm test` | 85 checks; runs on Node 24 without installing packages |
 | `npm run typecheck` | Check React source and Vite config after installing dependencies |
 | `npm run lint` | Run Oxlint after installing dependencies |
 | `npm run build` | Type-check and build the app into `dist/` |
 | `npm run preview` | Serve an existing build at <http://127.0.0.1:4173> |
 
-Validation on 17 December 2026: all 61 checks passed, including 12 new holdings
-checks and all 49 earlier checks. Syntax in 19 TS/TSX files and 51 relative
-imports were also checked with an available Babel parser.
-This was not a TypeScript type-check or a React browser test.
+Validation on 22 December 2026: all 85 frontend checks passed, including the
+61 previous checks and 24 HTTP/controller checks. Syntax in 21 TS/TSX files and
+58 relative imports was also checked. This is not a TypeScript type-check.
 
-Dependency installation returned HTTP 403 from the npm registry in the
-preparation environment. Consequently `npm run build` stopped at missing `tsc`,
-and `npm run lint` stopped at missing `oxlint`. The production build, full
-TypeScript check and browser rendering remain unverified. Run them after
-`npm ci`, and check the dashboard and dialogs on desktop and mobile.
+Dependency installation returned npm HTTP 403. Build/type-check and lint remain
+blocked by missing `tsc`/`oxlint`; browser rendering is unverified. Python syntax
+checks passed, but missing test/database dependencies prevented the backend
+suite from running. There is no Canton runtime here. Run the full checks and
+integrated rehearsal locally; details are in the integration guide.
 
 The existing `package-lock.json` is unchanged. Generated dependencies and build
 files are ignored by git.

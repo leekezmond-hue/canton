@@ -27,7 +27,7 @@ export function BankSelector({ bank, disabled, onChange }: { bank: Bank; disable
   )
 }
 
-export function TradeCard({ data, busy, onAction }: { data: DashboardData; busy: boolean; onAction: (action: TradeAction) => void }) {
+export function TradeCard({ data, busy, allowWithdraw = true, onAction }: { data: DashboardData; busy: boolean; allowWithdraw?: boolean; onAction: (action: TradeAction) => void }) {
   const { trade, bank, lastError } = data
   if (!trade) return null
   const unitPrice = pricePerUnit(trade.cashLeg.amount, trade.bondLeg.quantity)
@@ -43,19 +43,21 @@ export function TradeCard({ data, busy, onAction }: { data: DashboardData; busy:
         <div className="exchange">
           <div className="party">
             <div className="party-top"><span className="party-role">Seller</span>{!buyer && <span className="you">YOU</span>}</div>
-            <p className="party-name">{bankName(trade.seller)}</p>
+            <p className="party-name" title={data.partyIds?.[trade.seller]}>{bankName(trade.seller)}</p>
             <p className="leg number">{formatAmount(trade.bondLeg.quantity)}<span className="instrument">{trade.bondLeg.instrument}</span></p>
           </div>
           <span className="exchange-symbol"><Icon name="trade" /></span>
           <div className="party">
             <div className="party-top"><span className="party-role">Buyer</span>{buyer && <span className="you">YOU</span>}</div>
-            <p className="party-name">{bankName(trade.buyer)}</p>
+            <p className="party-name" title={data.partyIds?.[trade.buyer]}>{bankName(trade.buyer)}</p>
             <p className="leg number">{formatAmount(trade.cashLeg.amount)}<span className="instrument">{trade.cashLeg.instrument}</span></p>
           </div>
         </div>
         <dl className="trade-facts">
           <div><dt>Price per bond</dt><dd>{unitPrice.approximate ? '≈ ' : ''}{formatAmount(unitPrice.amount)} MOCK-CASH</dd></div>
           <div><dt>Settlement method</dt><dd>Delivery versus payment</dd></div>
+          <div><dt>Created · UTC</dt><dd><time dateTime={trade.createdAt}>{new Date(trade.createdAt).toISOString().replace('T', ' ').replace('Z', '')}</time></dd></div>
+          {trade.settledAt && <div><dt>Settled · UTC</dt><dd><time dateTime={trade.settledAt}>{new Date(trade.settledAt).toISOString().replace('T', ' ').replace('Z', '')}</time></dd></div>}
         </dl>
         <p className="atomic-note"><Icon name="shield" />Both assets move together, or neither moves.</p>
         {lastError && (
@@ -67,12 +69,12 @@ export function TradeCard({ data, busy, onAction }: { data: DashboardData; busy:
       </div>
       <div className="action-footer">
         {pending ? <>
-          <p className="action-hint">{buyer ? 'Review the terms before making a decision.' : 'Waiting for Bank B. You can withdraw this proposal.'}</p>
+          <p className="action-hint">{buyer ? 'Review the terms before making a decision.' : allowWithdraw ? 'Waiting for Bank B. You can withdraw this proposal.' : 'Waiting for Bank B to approve or reject.'}</p>
           <div className="actions">
             {buyer ? <>
               <button type="button" className="btn danger" disabled={busy || !canAct(trade, bank, 'reject')} onClick={() => onAction('reject')}>Reject</button>
               <button type="button" className="btn primary" disabled={busy || !canAct(trade, bank, 'approve')} onClick={() => onAction('approve')}>Approve trade</button>
-            </> : <button type="button" className="btn" disabled={busy || !canAct(trade, bank, 'withdraw')} onClick={() => onAction('withdraw')}>Withdraw proposal</button>}
+            </> : allowWithdraw && <button type="button" className="btn" disabled={busy || !canAct(trade, bank, 'withdraw')} onClick={() => onAction('withdraw')}>Withdraw proposal</button>}
           </div>
         </> : <p className="terminal-note"><Icon name="shield" />
           {trade.status === 'SETTLED' ? 'Settlement complete. Your holdings have been updated.' : 'Proposal closed. The seller’s bonds are available again.'}
@@ -91,7 +93,7 @@ export function SettlementProgress({ data }: { data: DashboardData }) {
   const steps = [
     { title: 'Proposal created', detail: 'Bank A reserved the bonds for this trade.', state: 'done' },
     { title: pending ? 'Awaiting Bank B' : settled ? 'Bank B approved' : statusLabels[trade.status],
-      detail: pending ? lastError ? 'The attempt failed. Approval is still pending.' : 'The buyer can approve or reject.' : reason || (settled ? 'The trade terms were accepted.' : 'The seller withdrew the proposal.'),
+      detail: pending ? lastError ? 'The attempt failed. Approval is still pending.' : 'The buyer can approve or reject.' : reason || (settled ? 'The trade terms were accepted.' : trade.status === 'REJECTED' ? 'The buyer rejected the proposal.' : 'The seller withdrew the proposal.'),
       state: pending ? 'active' : 'done' },
     { title: pending ? 'Settlement' : settled ? 'Assets exchanged' : 'Bonds released',
       detail: pending ? 'Holdings update only after confirmation.' : settled ? 'Bonds and cash moved together in this demo.' : 'No assets transferred between banks.',

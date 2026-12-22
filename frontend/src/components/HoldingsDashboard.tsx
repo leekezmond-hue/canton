@@ -1,14 +1,16 @@
 import { formatAmount } from '../lib/amounts.ts'
 import { summarizeHoldings } from '../lib/holdings.ts'
 import type { HoldingsOverview } from '../lib/holdings.ts'
-import type { Bank, Holding } from '../types.ts'
+import type { Bank, Holding, PartyIds } from '../types.ts'
 import { bankName } from './Dashboard.tsx'
 
-export function HoldingsDashboard({ bank, holdings, loading, busy, error, updatedAt, onRefresh }: {
+export function HoldingsDashboard({ bank, holdings, loading, busy, refreshing = false, partyIds, error, updatedAt, onRefresh }: {
   bank: Bank
   holdings: Holding[]
   loading: boolean
   busy: boolean
+  refreshing?: boolean
+  partyIds?: PartyIds
   error: string | null
   updatedAt: string | null
   onRefresh: () => void
@@ -20,12 +22,12 @@ export function HoldingsDashboard({ bank, holdings, loading, busy, error, update
     catch { displayError = 'Holdings could not be calculated from the returned data. Refresh to try again.' }
   }
 
-  return <section className="holdings-dashboard" id="holdings" aria-labelledby="holdings-title" aria-busy={loading || busy}>
+  return <section className="holdings-dashboard" id="holdings" aria-labelledby="holdings-title" aria-busy={loading || busy || refreshing}>
     <div className="section-label holdings-heading">
       <div><h2 id="holdings-title">Your holdings · {bankName(bank)}</h2><p>Simulated assets · Balances for the selected bank</p></div>
       <div className="holdings-refresh">
         {!loading && !displayError && updatedAt && <p>Last refreshed <time dateTime={updatedAt} title={updatedAt}>{new Date(updatedAt).toISOString().slice(11, 19)} UTC</time></p>}
-        <button type="button" className="btn" disabled={loading || busy} onClick={onRefresh} aria-label="Refresh holdings">Refresh</button>
+        <button type="button" className="btn" disabled={loading || busy || refreshing} onClick={onRefresh} aria-label="Refresh holdings">{refreshing ? 'Refreshing…' : 'Refresh'}</button>
       </div>
     </div>
     {loading ? <div className="panel loading-state" role="status">Loading {bankName(bank)}’s holdings…</div> : displayError ?
@@ -56,7 +58,7 @@ export function HoldingsDashboard({ bank, holdings, loading, busy, error, update
                 <thead><tr><th scope="col">Asset / issuer</th><th scope="col">Owner</th><th scope="col">Contract ID</th><th scope="col">Amount</th><th scope="col">Availability</th></tr></thead>
                 <tbody>{overview.holdings.map(holding => <tr key={holding.contractId}>
                   <td><strong>{holding.instrument}</strong><span className="holding-detail-text">{holding.issuer}</span></td>
-                  <td><span className="holding-detail-text mono">{holding.owner}</span></td>
+                  <td><span className="holding-detail-text mono">{holding.owner === 'BankA' || holding.owner === 'BankB' ? partyIds?.[holding.owner] ?? holding.owner : holding.owner}</span></td>
                   <td><span className="holding-detail-text mono">{holding.contractId}</span></td>
                   <td className="number">{formatAmount(holding.amount)}</td>
                   <td><span className={`holding-availability ${holding.locked ? 'locked' : ''}`}>{holding.locked ? 'Reserved' : holding.amount === '0' ? 'Empty' : 'Available'}</span></td>
