@@ -389,3 +389,37 @@ def test_reusing_idempotency_key_for_different_operation_returns_409(api: Any):
 
     assert response.status_code == 409
     assert response.json()["errorCode"] == "E_DUPLICATE_REQUEST"
+
+
+def test_development_identity_returns_exact_setup_mapping(api: Any):
+    for alias, party_id in (("BankA", A), ("BankB", B)):
+        for header in (alias, party_id):
+            response = api[0].get("/api/me", headers={"X-Dev-Party": header})
+            assert response.status_code == 200
+            assert response.json() == {"party": alias, "partyId": party_id, "parties": FakeSettings.parties}
+    assert api[1].exercise_calls == []
+
+
+def test_development_identity_requires_allowed_bank_and_dev_mode(api: Any, monkeypatch):
+    assert api[0].get("/api/me").status_code == 401
+    for header in (BOND_ISSUER, "BankA::wrong", "BankC"):
+        assert api[0].get("/api/me", headers={"X-Dev-Party": header}).status_code == 403
+    monkeypatch.setattr(main.settings, "dev_mode", False)
+    assert api[0].get("/api/me", headers={"X-Dev-Party": "BankA"}).status_code == 401
+
+
+def test_development_identity_fails_on_incomplete_or_duplicate_mapping(api: Any, monkeypatch):
+    for cash_issuer in (None, BOND_ISSUER):
+        monkeypatch.setattr(main.settings, "parties", {**FakeSettings.parties, "CashIssuer": cash_issuer})
+        response = api[0].get("/api/me", headers={"X-Dev-Party": "BankA"})
+        assert response.status_code == 503
+        assert response.json()["errorCode"] == "E_LEDGER_ERROR"
+
+
+def test_development_identity_reads_new_ids_after_setup_changes(api: Any, monkeypatch):
+    assert api[0].get("/api/me", headers={"X-Dev-Party": "BankA"}).json()["partyId"] == A
+    changed = {name: value + "-new" for name, value in FakeSettings.parties.items()}
+    monkeypatch.setattr(main.settings, "parties", changed)
+    assert api[0].get("/api/me", headers={"X-Dev-Party": "BankA"}).json() == {
+        "party": "BankA", "partyId": changed["BankA"], "parties": changed,
+    }

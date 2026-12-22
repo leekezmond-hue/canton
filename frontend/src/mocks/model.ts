@@ -149,6 +149,7 @@ export function dashboardFor(state: MockState, bank: Bank, tradeId: string | nul
   const trade = state.trades.find(item => item.tradeId === tradeId && isTradeParty(item, bank)) ?? null
   return structuredClone({
     bank, holdings: state.holdings[bank].filter(item => item.owner === bank), trade,
+    trades: state.trades.filter(item => isTradeParty(item, bank)),
     pendingTrades: pendingFor(state.trades, bank),
     auditEvents: state.auditEvents.filter(item => item.tradeId === trade?.tradeId),
     feeEstimate: state.feeEstimate, lastError: state.lastErrorTradeId === trade?.tradeId ? state.lastError : null,

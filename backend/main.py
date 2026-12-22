@@ -108,6 +108,12 @@ class HoldingResponse(BaseModel):
     locked: bool
 
 
+class DevelopmentIdentity(BaseModel):
+    party: Literal["BankA", "BankB"]
+    partyId: str
+    parties: dict[str, str]
+
+
 class TradeLeg(BaseModel):
     instrument: str
     issuer: str
@@ -611,6 +617,20 @@ async def api_error_handler(_: Request, exc: ApiErrorException) -> JSONResponse:
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/api/me", response_model=DevelopmentIdentity)
+def development_identity(x_dev_party: Optional[str] = Header(None, alias="X-Dev-Party")) -> DevelopmentIdentity:
+    """Read the current setup's public party IDs; this does not allocate parties."""
+    party_id = dev_party(x_dev_party)
+    aliases = ("BankA", "BankB", "BondIssuer", "CashIssuer")
+    parties = {alias: settings.party(alias) for alias in aliases}
+    if any(not value for value in parties.values()) or len(set(parties.values())) != len(aliases):
+        raise ApiErrorException(503, "E_LEDGER_ERROR", "The demo party mapping is incomplete. Run the setup script first.")
+    bank = next((alias for alias in ("BankA", "BankB") if parties[alias] == party_id), None)
+    if bank is None:
+        raise ApiErrorException(503, "E_LEDGER_ERROR", "The demo party mapping changed. Refresh and try again.")
+    return DevelopmentIdentity(party=bank, partyId=party_id, parties=parties)
 
 
 @app.get("/api/holdings", response_model=list[HoldingResponse])

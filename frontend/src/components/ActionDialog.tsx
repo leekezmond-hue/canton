@@ -11,11 +11,12 @@ const labels: Record<TradeAction, string> = {
   approve: 'Approve trade', reject: 'Reject trade', withdraw: 'Withdraw proposal',
 }
 
-export function ActionDialog({ action, trade, bank, busy, onConfirm, onClose }: {
+export function ActionDialog({ action, trade, bank, busy, mock = true, onConfirm, onClose }: {
   action: TradeAction
   trade: Trade
   bank: Bank
   busy: boolean
+  mock?: boolean
   onConfirm: (command: DecisionRequest) => Promise<ActionFeedback | null>
   onClose: () => void
 }) {
@@ -66,7 +67,7 @@ export function ActionDialog({ action, trade, bank, busy, onConfirm, onClose }: 
         <span className="eyebrow dialog-eyebrow">Confirm action · {bankName(bank)}</span>
         <h2 id="dialog-title">{labels[action]}?</h2>
         <p id="dialog-description">
-          {action === 'approve' ? 'Confirm the exchange below. Your holdings update only if the mock settlement succeeds.' :
+          {action === 'approve' ? 'Confirm the exchange below. Your holdings update after settlement is confirmed.' :
             action === 'reject' ? 'This closes the proposal and releases the seller’s reserved bonds.' :
               'This cancels your proposal and makes your reserved bonds available again.'}
         </p>
@@ -84,7 +85,7 @@ export function ActionDialog({ action, trade, bank, busy, onConfirm, onClose }: 
           <strong>{failure.retrySameRequest ? 'Outcome not confirmed' : errorLabels[failure.error.errorCode]}</strong>
           <p>{failure.error.message}</p><span className="error-code mono">{failure.error.errorCode}</span>
         </div>}
-        <p className="dialog-disclaimer">Simulated assets only. No live transaction will be sent.</p>
+        <p className="dialog-disclaimer">{mock ? 'Mock data only. No ledger transaction will be sent.' : 'Simulated assets only. This submits a request to your local Canton backend.'}</p>
         <div className="dialog-actions">
           <button ref={cancel} type="button" className="btn" onClick={close} disabled={busy}>{failure ? 'Close' : 'Cancel'}</button>
           <button type="submit" className={`btn ${action === 'approve' ? 'primary' : 'danger'}`} disabled={busy || !permitted}>

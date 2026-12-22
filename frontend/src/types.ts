@@ -1,4 +1,5 @@
 export type Bank = 'BankA' | 'BankB'
+export type PartyIds = Record<Bank | 'BondIssuer' | 'CashIssuer', string>
 export type TradeStatus = 'PENDING_APPROVAL' | 'SETTLED' | 'REJECTED' | 'WITHDRAWN'
 export type TradeAction = 'approve' | 'reject' | 'withdraw'
 export type ScenarioId = 'ready' | 'pending' | 'multiple' | 'settled' | 'rejected' | 'insufficient' | 'withdrawn'
@@ -82,14 +83,16 @@ export interface MockFixture {
   seed: MockState
 }
 
-// A frontend view model. A future HTTP adapter can compose it from /api/* reads.
+// A frontend view model. The HTTP adapter maps exact known party IDs to UI aliases.
 export interface DashboardData {
   bank: Bank
+  partyIds?: PartyIds
   holdings: Holding[]
   trade: Trade | null
   pendingTrades: Trade[]
+  trades?: Trade[]
   auditEvents: AuditEvent[]
-  feeEstimate: FeeEstimate
+  feeEstimate: FeeEstimate | null
   lastError: ApiError | null
 }
 
@@ -129,8 +132,10 @@ export type ProposalResult =
   | { ok: true; trade: Trade; replayed: boolean }
   | { ok: false; error: ApiError }
 
+export type ProposalFeedback = ProposalResult & { retrySameRequest?: boolean }
+
 export interface DashboardApi {
   load(bank: Bank, signal?: AbortSignal, tradeId?: string | null): Promise<DashboardData>
-  act(command: ActionCommand, signal?: AbortSignal): Promise<ActionResult>
-  propose(command: ProposalCommand, signal?: AbortSignal): Promise<ProposalResult>
+  act(command: ActionCommand, signal?: AbortSignal): Promise<ActionFeedback>
+  propose(command: ProposalCommand, signal?: AbortSignal): Promise<ProposalFeedback>
 }
