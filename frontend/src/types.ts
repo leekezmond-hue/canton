@@ -3,7 +3,7 @@ export type PartyIds = Record<Bank | 'BondIssuer' | 'CashIssuer', string>
 export type TradeStatus = 'PENDING_APPROVAL' | 'SETTLED' | 'REJECTED' | 'WITHDRAWN'
 export type TradeAction = 'approve' | 'reject' | 'withdraw'
 export type ScenarioId = 'ready' | 'pending' | 'multiple' | 'settled' | 'rejected' | 'insufficient' | 'withdrawn'
-export type ErrorCode = 'E_INSUFFICIENT_FUNDS' | 'E_UNAUTHORIZED' | 'E_TRADE_NOT_PENDING' | 'E_DUPLICATE_REQUEST' | 'E_LEDGER_ERROR' | 'E_WRONG_ASSET' | 'E_ASSET_LOCKED'
+export type ErrorCode = 'E_INSUFFICIENT_FUNDS' | 'E_UNAUTHORIZED' | 'E_TRADE_NOT_PENDING' | 'E_DUPLICATE_REQUEST' | 'E_REQUEST_IN_PROGRESS' | 'E_LEDGER_ERROR' | 'E_WRONG_ASSET' | 'E_ASSET_LOCKED'
 
 export interface Holding {
   contractId: string

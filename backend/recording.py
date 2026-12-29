@@ -17,10 +17,12 @@ from typing import Any, Mapping, Optional
 try:  # Works both with `uvicorn main:app` from backend and package imports.
     from .db import Connection, Database, get_trade, insert_audit_event, insert_trade, update_trade_status
     from .db_models import AuditAction, NewAuditEvent, NewTrade
+    from .idempotency import IdempotencyCoordinator
     from .transaction_logger import LedgerCommand, log_command
 except ImportError:  # pragma: no cover - exercised by the documented uvicorn command
     from db import Connection, Database, get_trade, insert_audit_event, insert_trade, update_trade_status
     from db_models import AuditAction, NewAuditEvent, NewTrade
+    from idempotency import IdempotencyCoordinator
     from transaction_logger import LedgerCommand, log_command
 
 
@@ -40,6 +42,14 @@ class RequestRecord:
     reply: Optional[Mapping[str, Any]] = None  # Canton's reply when it committed the command
     canton_status: Optional[int] = None  # HTTP status of Canton's error answer, if any
     trade: Any = None  # main.ResolvedTrade with the status the command leaves it in
+    idempotency_reserved: bool = False
+    idempotency_owner: Optional[str] = None
+    idempotency_fingerprint: Optional[str] = None
+    idempotency_command_id: Optional[str] = None
+    idempotency_final_state: Optional[str] = None
+    idempotency_response: Optional[dict[str, Any]] = None
+    idempotency_uncertain: bool = False
+    idempotency_reconcile: bool = False
 
 
 def write_record(
@@ -49,6 +59,7 @@ def write_record(
     outcome: str,
     http_status: int,
     message: Optional[str] = None,
+    idempotency: Optional[IdempotencyCoordinator] = None,
 ) -> None:
     """Store the request in one transaction. ``outcome`` is OK or the error code the API returned."""
 
@@ -74,6 +85,21 @@ def write_record(
                 actor=record.actor, action=record.action, trade_id=record.trade_id, outcome=outcome,
                 http_status=http_status, idempotency_key=record.idempotency_key, detail=detail,
             ))
+            if (
+                idempotency is not None
+                and record.idempotency_reserved
+                and record.idempotency_final_state in {"COMPLETED", "FAILED"}
+                and record.idempotency_key
+            ):
+                idempotency.complete_connection(
+                    conn,
+                    party=record.actor,
+                    key=record.idempotency_key,
+                    owner=record.idempotency_owner,
+                    response=record.idempotency_response or {"status": "FAILED", "errorCode": outcome, "message": message or outcome},
+                    http_status=http_status,
+                    error_code=None if record.idempotency_final_state == "COMPLETED" else outcome,
+                )
     except Exception:  # Recording must never change the ledger's answer to the caller.
         logging.getLogger(__name__).exception(
             "Could not record the %s request (outcome %s, trade %s) in PostgreSQL",

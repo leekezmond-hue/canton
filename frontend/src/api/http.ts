@@ -70,12 +70,13 @@ function bankFor(id: unknown, parties: PartyIds): Bank {
   throw new Error('A returned party is not in the current demo mapping. Refresh after setup.')
 }
 
-function parseIdentity(value: unknown, bank: Bank): PartyIds {
+function parseIdentity(value: unknown, expectedBank?: Bank): { bank: Bank; parties: PartyIds } {
   const body = object(value)
   const mapping = object(body.parties)
   const parties: PartyIds = { BankA: text(mapping.BankA), BankB: text(mapping.BankB), BondIssuer: text(mapping.BondIssuer), CashIssuer: text(mapping.CashIssuer) }
-  if (body.party !== bank || body.partyId !== parties[bank] || new Set(Object.values(parties)).size !== 4) throw new Error('The backend identity does not match the selected bank.')
-  return parties
+  const bank = bankFor(body.partyId, parties)
+  if (body.party !== bank || (expectedBank && bank !== expectedBank) || new Set(Object.values(parties)).size !== 4) throw new Error('The backend identity does not match the authenticated bank.')
+  return { bank, parties }
 }
 
 function parseHolding(value: unknown, bank: Bank, parties: PartyIds): Holding {
@@ -107,11 +108,11 @@ function unique<T>(items: T[], key: (item: T) => string): T[] {
   return items
 }
 
-export function createHttpApi(options: { baseUrl?: string; fetchImpl?: typeof fetch; timeoutMs?: number } = {}): DashboardApi {
+export function createHttpApi(options: { baseUrl?: string; fetchImpl?: typeof fetch; timeoutMs?: number; token?: string | null; onAuthError?: (message: string) => void } = {}): DashboardApi {
   const base = (options.baseUrl ?? '').replace(/\/$/, '')
   const fetcher = options.fetchImpl ?? fetch
 
-  async function request(path: string, bank: Bank, signal?: AbortSignal, write?: { body: unknown; key: string }): Promise<unknown> {
+  async function request(path: string, bank: Bank | undefined, signal?: AbortSignal, write?: { body: unknown; key: string }): Promise<unknown> {
     const controller = new AbortController()
     const abort = () => controller.abort(signal?.reason)
     if (signal?.aborted) abort()
@@ -120,13 +121,18 @@ export function createHttpApi(options: { baseUrl?: string; fetchImpl?: typeof fe
     try {
       const response = await fetcher(`${base}/api${path}`, {
         method: write ? 'POST' : 'GET', signal: controller.signal, cache: 'no-store', credentials: 'omit', redirect: 'error',
-        headers: { Accept: 'application/json', 'X-Dev-Party': bank, ...(write ? { 'Content-Type': 'application/json', 'Idempotency-Key': write.key } : {}) },
+        headers: { Accept: 'application/json', ...(options.token ? { Authorization: `Bearer ${options.token}` } : bank ? { 'X-Dev-Party': bank } : {}), ...(write ? { 'Content-Type': 'application/json', 'Idempotency-Key': write.key } : {}) },
         ...(write ? { body: JSON.stringify(write.body) } : {}),
       })
       let body: unknown
       try { body = await response.json() }
       catch { throw new HttpProblem(failure(`FastAPI returned an unreadable response (HTTP ${response.status}). Check the API URL and backend.`), Boolean(write)) }
-      if (!response.ok) throw new HttpProblem(errorBody(body, response.status), Boolean(write) && (response.status >= 500 || response.status === 408))
+      if (!response.ok) {
+        const detail = errorBody(body, response.status)
+        if (response.status === 401) options.onAuthError?.(detail.message)
+        const retryable = Boolean(write) && (response.status >= 500 || response.status === 408 || (response.status === 409 && detail.errorCode === 'E_REQUEST_IN_PROGRESS'))
+        throw new HttpProblem(detail, retryable)
+      }
       return body
     } catch (error) {
       if (signal?.aborted) throw new DOMException('Request cancelled', 'AbortError')
@@ -138,7 +144,7 @@ export function createHttpApi(options: { baseUrl?: string; fetchImpl?: typeof fe
     }
   }
 
-  const identity = async (bank: Bank, signal?: AbortSignal) => parseIdentity(await request('/me', bank, signal), bank)
+  const identity = async (bank: Bank | undefined, signal?: AbortSignal) => parseIdentity(await request('/me', bank, signal), options.token ? undefined : bank)
   const caughtWrite = (error: unknown) => {
     if (error instanceof DOMException && error.name === 'AbortError') throw error
     const problem = error instanceof HttpProblem ? error : new HttpProblem(failure('The server response could not be verified. Refresh to check the outcome before submitting again.'), true)
@@ -148,24 +154,25 @@ export function createHttpApi(options: { baseUrl?: string; fetchImpl?: typeof fe
   return {
     async load(bank, signal, tradeId) {
       try {
-        const parties = await identity(bank, signal)
-        const trades = unique(list(await request('/trades', bank, signal)).map(item => parseTrade(item, parties, bank)), trade => trade.tradeId)
+        const authenticated = await identity(bank, signal)
+        const actualBank = authenticated.bank
+        const parties = authenticated.parties
+        const trades = unique(list(await request('/trades', actualBank, signal)).map(item => parseTrade(item, parties, actualBank)), trade => trade.tradeId)
           .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.tradeId.localeCompare(b.tradeId))
         // Read holdings AFTER trade status, so a confirmed settlement never uses a pre-status balance read.
-        const holdings = unique(list(await request('/holdings', bank, signal)).map(item => parseHolding(item, bank, parties)), holding => holding.contractId)
+        const holdings = unique(list(await request('/holdings', actualBank, signal)).map(item => parseHolding(item, actualBank, parties)), holding => holding.contractId)
         const trade = tradeId === undefined ? trades[0] ?? null : trades.find(item => item.tradeId === tradeId) ?? null
-        return { bank, partyIds: parties, holdings, trades, trade, pendingTrades: pendingFor(trades, bank), auditEvents: [], feeEstimate: null, lastError: null }
+        return { bank: actualBank, partyIds: parties, holdings, trades, trade, pendingTrades: pendingFor(trades, actualBank), auditEvents: [], feeEstimate: null, lastError: null }
       } catch (error) {
         if (error instanceof HttpProblem || error instanceof DOMException) throw error
         throw new Error(`The API data could not be verified. ${error instanceof Error ? error.message : 'Refresh to try again.'}`)
       }
     },
     async act(command, signal) {
-      if (command.action === 'withdraw') return { ok: false, error: failure('Withdrawal is not available in the current FastAPI backend.') }
       try {
         const result = object(await request(`/trades/${encodeURIComponent(command.tradeId)}/${command.action}`, command.bank, signal,
-          { key: command.requestId, body: command.action === 'approve' ? { cashHoldingId: null } : { reason: command.reason?.trim() || null } }))
-        const expected = command.action === 'approve' ? 'SETTLED' : 'REJECTED'
+          { key: command.requestId, body: command.action === 'approve' ? { cashHoldingId: null } : command.action === 'reject' ? { reason: command.reason?.trim() || null } : {} }))
+        const expected = command.action === 'approve' ? 'SETTLED' : command.action === 'reject' ? 'REJECTED' : 'WITHDRAWN'
         if (result.ok !== true || result.tradeId !== command.tradeId || result.status !== expected) throw new Error('Unconfirmed action response.')
         return { ok: true, tradeId: command.tradeId, status: expected, replayed: bool(result.replayed) }
       } catch (error) { return caughtWrite(error) }
@@ -173,7 +180,7 @@ export function createHttpApi(options: { baseUrl?: string; fetchImpl?: typeof fe
     async propose(command, signal) {
       // Resolve identity before writing. IDs are never inferred from a string prefix.
       let parties: PartyIds
-      try { parties = await identity(command.bank, signal) }
+      try { parties = (await identity(command.bank, signal)).parties }
       catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') throw error
         return { ok: false, error: failure(error instanceof Error ? error.message : 'Could not read the current bank identity.') }

@@ -59,3 +59,24 @@ def db(database):
     with database.transaction() as conn:
         # The search_path holds only the test schema, so these names cannot reach the real tables.
         conn.execute("TRUNCATE audit_events, transaction_log, trades, idempotency_keys")
+
+
+@pytest.fixture
+def integration_database(request, monkeypatch):
+    """Bind TEST_DATABASE_URL's isolated schema to the API for Canton tests.
+
+    The normal autouse fixture removes DATABASE_URL so ordinary tests cannot
+    accidentally write to a developer database. Canton integration tests may
+    opt into the disposable database by setting TEST_DATABASE_URL; this binds
+    the already-isolated schema before FastAPI's lifespan starts. Without
+    TEST_DATABASE_URL, the Canton fixture must explicitly enable its
+    development-only in-memory idempotency fallback.
+    """
+
+    if not os.getenv("TEST_DATABASE_URL"):
+        yield None
+        return
+
+    database = request.getfixturevalue("db")
+    monkeypatch.setenv("DATABASE_URL", database.pool.conninfo)
+    yield database

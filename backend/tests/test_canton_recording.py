@@ -4,7 +4,7 @@ recording on (#44 and #45).
 Each test checks the HTTP response and the trades, transaction_log and
 audit_events rows the API records from Canton's real replies. They need the
 isolated sandbox that test_canton_integration.py uses and TEST_DATABASE_URL,
-and are skipped otherwise. F3 is missing because the API has no withdraw route.
+    and are skipped otherwise.
 """
 
 from __future__ import annotations
@@ -74,6 +74,64 @@ def test_a_rejection_is_recorded(ctx, db):  # F1
     assert [(trade.status, trade.settle_update_id, trade.settled_at) for trade in trades] == [("REJECTED", None, None)]
     assert [(row.step, row.outcome, row.notional) for row in log] == [("PROPOSE", "COMMITTED", 0), ("REJECT", "COMMITTED", 0)]
     assert audit_summary(audit)[-1] == (p.bank_b, "REJECT", trade_id, "OK", 200)
+
+
+def test_a_withdrawal_is_recorded_and_unlocks_the_bond(ctx, db):  # F3
+    p = ctx.parties
+    _seed(ctx)
+    trade_id = _propose(ctx)
+    response = post(ctx.api, f"/api/trades/{trade_id}/withdraw", "BankA", f"withdraw-{trade_id}")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"ok": True, "tradeId": trade_id, "status": "WITHDRAWN", "replayed": False}
+
+    bank_a = _holdings(ctx, "BankA")
+    bank_b = _holdings(ctx, "BankB")
+    assert any(item["instrument"] == "MOCK-BOND" and item["locked"] is False for item in bank_a)
+    assert not any(item["instrument"] == "MOCK-CASH" for item in bank_a)
+    assert any(item["instrument"] == "MOCK-CASH" and item["amount"] == "500.0000000000" for item in bank_b)
+
+    trades, log, audit = stored(db)
+    assert [(trade.status, trade.settle_update_id, trade.settled_at) for trade in trades] == [("WITHDRAWN", None, None)]
+    assert [(row.step, row.outcome, row.notional) for row in log] == [
+        ("PROPOSE", "COMMITTED", Decimal(0)),
+        ("WITHDRAW", "COMMITTED", Decimal(0)),
+    ]
+    assert audit_summary(audit)[-1] == (p.bank_a, "WITHDRAW", trade_id, "OK", 200)
+
+
+def test_the_buyer_cannot_withdraw_the_sellers_pending_proposal(ctx, db):  # F3 authorization
+    p = ctx.parties
+    _seed(ctx)
+    trade_id = _propose(ctx)
+    response = post(ctx.api, f"/api/trades/{trade_id}/withdraw", "BankB", f"withdraw-wrong-party-{trade_id}")
+    assert (response.status_code, response.json()["errorCode"]) == (403, "E_UNAUTHORIZED")
+    assert any(item["locked"] is True for item in _holdings(ctx, "BankA"))
+    assert any(item["instrument"] == "MOCK-CASH" and item["amount"] == "500.0000000000" for item in _holdings(ctx, "BankB"))
+
+    trades, log, audit = stored(db)
+    assert [trade.status for trade in trades] == ["PENDING_APPROVAL"]
+    assert [row.step for row in log] == ["PROPOSE"]
+    assert audit_summary(audit)[-1] == (p.bank_b, "WITHDRAW", trade_id, "E_UNAUTHORIZED", 403)
+
+
+def test_identical_withdrawal_retry_replays_without_a_second_canton_command(ctx, db):  # F5 for F3
+    p = ctx.parties
+    _seed(ctx)
+    trade_id = _propose(ctx)
+    key = f"withdraw-replay-{trade_id}"
+    first = post(ctx.api, f"/api/trades/{trade_id}/withdraw", "BankA", key)
+    second = post(ctx.api, f"/api/trades/{trade_id}/withdraw", "BankA", key)
+    assert first.status_code == second.status_code == 200
+    assert second.json() == {**first.json(), "replayed": True}
+
+    trades, log, audit = stored(db)
+    assert [trade.status for trade in trades] == ["WITHDRAWN"]
+    assert [row.step for row in log] == ["PROPOSE", "WITHDRAW"]
+    assert audit_summary(audit)[-2:] == [
+        (p.bank_a, "WITHDRAW", trade_id, "OK", 200),
+        (p.bank_a, "WITHDRAW", trade_id, "OK", 200),
+    ]
+    assert audit[-1].detail["replayed"] is True
 
 
 def test_too_little_cash_is_refused_before_the_ledger(ctx, db):  # F2 through the API

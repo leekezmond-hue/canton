@@ -5,6 +5,7 @@
 *.pem
 *.key
 secrets/
+*-credentials.json
 .claude/settings.local.json
 
 # ---------- Daml / Canton ----------

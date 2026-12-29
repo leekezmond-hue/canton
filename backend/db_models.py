@@ -14,7 +14,7 @@ Party fields hold full Canton party ids such as ``BankA::1220...``.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Annotated, Any, Literal, Optional
 
@@ -26,6 +26,7 @@ AuditAction = Literal["SETUP", "PROPOSE", "APPROVE", "REJECT", "WITHDRAW", "VIEW
 LedgerStep = Literal["SETUP", "PROPOSE", "APPROVE", "REJECT", "WITHDRAW"]
 LedgerOutcome = Literal["COMMITTED", "REJECTED"]
 IdempotentAction = Literal["PROPOSE", "APPROVE", "REJECT", "WITHDRAW"]
+IdempotencyState = Literal["PROCESSING", "COMPLETED", "FAILED", "UNCERTAIN"]
 
 # NUMERIC(28,10) in the schema: up to 28 digits, 10 of them after the point.
 PositiveAmount = Annotated[Decimal, Field(gt=0, max_digits=28, decimal_places=10)]
@@ -165,7 +166,7 @@ class TransactionLogEntry(NewTransactionLogEntry):
 # ---------------------------------------------------------------------------
 
 class NewIdempotencyRecord(_Row):
-    """The stored result of a successful state-changing request."""
+    """A durable idempotency reservation or its final result."""
 
     party: NonEmptyText
     idempotency_key: Annotated[str, Field(min_length=1, max_length=255)]
@@ -173,8 +174,26 @@ class NewIdempotencyRecord(_Row):
     trade_id: Optional[str] = None
     request_hash: str = Field(pattern=r"^[0-9a-f]{64}$")  # SHA-256 (hex) of the fingerprint signature() in main.py builds
     command_id: NonEmptyText
-    http_status: HttpStatus
-    response: dict[str, Any]
+    http_status: Optional[HttpStatus] = None
+    response: Optional[dict[str, Any]] = None
+    processing_state: IdempotencyState = "COMPLETED"
+    processing_owner: Optional[str] = None
+    lease_expires_at: Optional[datetime] = None
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    error_code: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _check_state(self) -> "NewIdempotencyRecord":
+        if self.processing_state in {"PROCESSING", "UNCERTAIN"}:
+            if self.response is not None or self.http_status is not None:
+                raise ValueError("an in-progress or uncertain idempotency record has no response")
+        elif self.response is None or self.http_status is None:
+            raise ValueError("a completed or failed idempotency record needs a response and HTTP status")
+        elif self.processing_state == "FAILED" and not self.error_code:
+            raise ValueError("a failed idempotency record needs an error code")
+        elif self.processing_state == "COMPLETED" and self.error_code is not None:
+            raise ValueError("a completed idempotency record cannot have an error code")
+        return self
 
 
 class IdempotencyRecord(NewIdempotencyRecord):

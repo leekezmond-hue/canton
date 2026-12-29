@@ -18,30 +18,46 @@ Implemented routes:
 | `POST` | `/api/trades` | Exercises `BondHolding.ProposeTrade` |
 | `POST` | `/api/trades/{trade_id}/approve` | Exercises `TradeProposal.Accept` as the buyer |
 | `POST` | `/api/trades/{trade_id}/reject` | Exercises `TradeProposal.Reject` as the buyer |
+| `POST` | `/api/trades/{trade_id}/withdraw` | Exercises `TradeProposal.Withdraw` as the seller |
 
 The former `/holdings` and `/settlements...` paths remain as temporary
 backward-compatible aliases. They call the same handlers and ledger code as
 the canonical `/api/*` routes, but are excluded from the generated OpenAPI
 document so new clients use the official paths.
 
-The canonical compatibility layer does not implement `/api/setup`, `/api/me`,
-withdrawal, bearer-token authentication or the full `SettlementResult`
-metadata. Those require separate implementation;
+The canonical compatibility layer does not implement `/api/setup` or the full
+`SettlementResult` metadata. Seller withdrawal, bearer authentication and `/api/me` are
+implemented for the local demo;
 this change does not invent ledger offsets, audit events or fee values.
 
-## Local development identity
+## Authentication and local identity
 
-Until real authentication is added, requests use this explicit development
-header:
+Live API requests use an opaque bearer token:
 
 ```http
-X-Dev-Party: BankA
+Authorization: Bearer <token>
 ```
 
-The application resolves `BankA` or `BankB` through the JSON state file written
-by `scripts/setup_canton.sh`. It does not trust the request body to identify
-the seller. This header is a local test switch, not production authentication;
-do not expose it outside the development environment.
+Generate credentials after running `scripts/setup_canton.sh`:
+
+```bash
+python3 scripts/setup_demo_auth.py
+```
+
+The script reads the external Canton state file and writes only SHA-256 token
+hashes, exact BankA/BankB party IDs and expiry timestamps to an external
+credentials file. It prints each plaintext token once for the local operator;
+never commit or paste those values into source control. Set
+`CANTON_CREDENTIALS_FILE` to the same file when starting FastAPI.
+
+The authenticated token determines the exact Canton party used for reads and
+commands. A conflicting `X-Dev-Party` header returns `401 E_UNAUTHORIZED`; a
+matching header is tolerated but never determines identity.
+
+The legacy `X-Dev-Party` selector is available only when
+`CANTON_DEV_MODE=true`. It is disabled by default and must not be enabled in a
+shared deployment. The seller, buyer and issuer party IDs are validated against
+the configured party mapping; request bodies cannot choose arbitrary parties.
 
 State-changing requests also require:
 
@@ -49,11 +65,18 @@ State-changing requests also require:
 Idempotency-Key: a-unique-request-key
 ```
 
-The backend hashes this key into the Canton `commandId` and keeps a process-local
-replay record. An identical retry returns the stored result with
-`replayed: true` and does not submit another Canton command. Reusing the same
-key for a different body or operation returns `409 E_DUPLICATE_REQUEST`.
-PostgreSQL persistence across a restart is still planned.
+The backend first reserves this key in PostgreSQL in a short committed
+transaction. The reservation stores the authenticated party, operation,
+SHA-256 request fingerprint and deterministic Canton `commandId`. Only the
+reservation owner may submit the command. An identical completed retry returns
+the stored result with `replayed: true`; a conflicting body or operation returns
+`409 E_DUPLICATE_REQUEST`. A concurrent retry returns `409 E_REQUEST_IN_PROGRESS`
+and can safely retry with the same key.
+
+Reservations use `PROCESSING`, `COMPLETED`, `FAILED` and `UNCERTAIN` states.
+Timeouts and lost responses become `UNCERTAIN`; retries reconcile the original
+command ID against Canton and never blindly submit a second command. PostgreSQL
+is authoritative across restarts and workers.
 
 ## Environment configuration
 
@@ -65,11 +88,14 @@ The client reads deployment-specific values from environment variables:
 | `CANTON_PACKAGE_NAME` | `canton-settlement` | Daml package-name reference |
 | `CANTON_PACKAGE_ID` | state-file package ID, if available | Build-specific DAR package ID; never hard-coded in Python |
 | `CANTON_STATE_FILE` | system temp `canton-settlement-parties.json` | Party/package mapping written by setup |
+| `CANTON_CREDENTIALS_FILE` | system temp `canton-settlement-credentials.json` | External hashed bearer credentials |
 | `CANTON_USER_ID` | `fastapi-dev` | Local Ledger API command user ID |
-| `CANTON_DEV_MODE` | `true` | Enables the local `X-Dev-Party` selector |
+| `CANTON_DEV_MODE` | `false` | Explicitly enables the local `X-Dev-Party` bypass |
+| `CANTON_MEMORY_IDEMPOTENCY_FALLBACK` | `false` | Explicitly permits the non-durable in-memory fallback for local development only |
 | `CANTON_TEST_JSON_API_URL` | unset | Explicit JSON API URL for isolated integration tests |
 | `CANTON_TEST_PACKAGE_ID` | unset | DAR package ID loaded into the isolated test sandbox |
-| `DATABASE_URL` | unset | PostgreSQL connection string. When set, state-changing requests are recorded in PostgreSQL (see `db/README.md`) |
+| `TEST_DATABASE_URL` | unset | Disposable PostgreSQL URL for database and PostgreSQL-backed Canton tests |
+| `DATABASE_URL` | unset | PostgreSQL connection string. When set, it is required for idempotency and recording (see `db/README.md`) |
 
 The application does not load a `.env` file automatically. Export these values
 in the shell or load them through the team's chosen process manager.
@@ -77,11 +103,6 @@ in the shell or load them through the team's chosen process manager.
 ## Setup and run
 
 Use Python 3.11 or newer for the supported backend environment:
-
-Verification note: the existing local `.venv` used during this review reports
-Python 3.9.6, and `python3.11` is not currently on this machine's `PATH`.
-Recreate the environment with Python 3.11 or newer before relying on the
-supported-runtime claim or opening the PR.
 
 ```bash
 cd backend
@@ -123,6 +144,18 @@ simulated starting assets:
 ```bash
 bash scripts/setup_canton.sh
 ```
+
+Generate bearer credentials from the resulting party mapping without changing
+the ledger:
+
+```bash
+python3 scripts/setup_demo_auth.py
+export CANTON_CREDENTIALS_FILE="${TMPDIR:-/tmp}/canton-settlement-credentials.json"
+```
+
+Keep the two printed tokens out of Git and pass them to the live frontend only
+through its in-memory credential prompt. The script refuses to write inside the
+repository and protects the credentials file with owner-only permissions.
 
 That script creates `BankA`, `BankB`, `BondIssuer` and `CashIssuer` when they
 do not already exist, then creates 100 `MOCK-BOND` for BankA and 500
@@ -342,15 +375,19 @@ The API returns this compact error shape for ledger and authorization failures:
 | `E_WRONG_ASSET` | 422 |
 | `E_ASSET_LOCKED` | 409 |
 | `E_DUPLICATE_REQUEST` | 400 or 409 |
+| `E_REQUEST_IN_PROGRESS` | 409 |
 | `E_TRADE_NOT_PENDING` | 404 or 409 |
 | `E_UNAUTHORIZED` | 401, 403 or 422 |
 | `E_LEDGER_ERROR` | 502 |
 
 Missing or overlong idempotency keys return `400 E_DUPLICATE_REQUEST`;
-conflicting reuse returns `409`. A missing trade returns `404
+conflicting reuse returns `409 E_DUPLICATE_REQUEST`; a concurrent request for
+the same fingerprint returns `409 E_REQUEST_IN_PROGRESS`. A missing trade returns `404
 E_TRADE_NOT_PENDING`, while an already closed or inactive trade returns `409`.
-Missing development-party headers return `401`; an invalid actor returns
-`403`. FastAPI request-validation failures use its standard `422 detail`
+Missing, invalid or expired bearer tokens return `401 E_UNAUTHORIZED`.
+Conflicting `X-Dev-Party` headers also return `401`; an authenticated party
+attempting an unauthorised trade action returns `403 E_UNAUTHORIZED`.
+FastAPI request-validation failures use its standard `422 detail`
 shape rather than the custom error envelope.
 
 ## Tests
@@ -358,12 +395,11 @@ shape rather than the custom error envelope.
 Run isolated HTTP/client tests:
 
 ```bash
-backend/.venv/bin/pytest -q
+backend/.venv/bin/pytest -q -m 'not integration and not database'
 ```
 
-This runs the backend unit/client tests and skips the guarded integration tests
-unless the integration variables below are set. The latest local unit/client
-result was `18 passed, 5 deselected` when run with `-m 'not integration'`.
+This runs the backend unit/client tests and skips database and Canton integration
+tests. The latest Phase 4 verification result was `85 passed, 48 deselected`.
 
 Run the Daml build and Daml Script suite separately:
 
@@ -375,9 +411,15 @@ dpm test
 
 The default suite uses HTTPX/FastAPI fakes and does not mutate Canton. The
 isolated integration suite must use a disposable sandbox on port `7576`, not
-the regular development sandbox on `7575`:
+the regular development sandbox on `7575`.
+
+With an isolated PostgreSQL instance, the fixture applies migrations `001`–
+`005` in a temporary schema and binds that schema to the API's `DATABASE_URL`.
+This is the preferred mode because it verifies durable idempotency and
+transaction recording:
 
 ```bash
+TEST_DATABASE_URL=postgresql:///canton_idempotency_test?host=/private/tmp/<pg-root>/socket\&port=55432 \
 RUN_CANTON_INTEGRATION=1 \
 CANTON_INTEGRATION_ISOLATED=1 \
 CANTON_TEST_JSON_API_URL=http://127.0.0.1:7576 \
@@ -385,6 +427,23 @@ CANTON_TEST_PACKAGE_ID=<package-id-loaded-into-the-isolated-sandbox> \
 CANTON_TEST_USER_ID=canton-integration-tests \
 backend/.venv/bin/pytest -q -m integration backend/tests/test_canton_integration.py
 ```
+
+For the five standalone scenario tests only, PostgreSQL may be omitted when
+the development-only fallback is explicitly enabled:
+
+```bash
+CANTON_MEMORY_IDEMPOTENCY_FALLBACK=true \
+RUN_CANTON_INTEGRATION=1 \
+CANTON_INTEGRATION_ISOLATED=1 \
+CANTON_TEST_JSON_API_URL=http://127.0.0.1:7576 \
+CANTON_TEST_PACKAGE_ID=<package-id-loaded-into-the-isolated-sandbox> \
+backend/.venv/bin/pytest -q -m 'integration and not database' backend/tests/test_canton_integration.py
+```
+
+The fallback is never implicit, is not restart-safe or multi-worker-safe, and
+must not be used for shared or production deployments. The bearer-authenticated
+integration test requires `TEST_DATABASE_URL` so its recorded acting parties
+can be checked without exposing plaintext credentials.
 
 Start that disposable sandbox first with distinct ports:
 
@@ -407,10 +466,10 @@ The package ID can be obtained with:
 dpm inspect-dar .daml/dist/canton-settlement-0.1.0.dar
 ```
 
-The latest reported isolated run passed all five tests against the disposable
-sandbox on port `7576`. That run used the canonical `/api/*` routes and the
-nested `bondLeg`/`cashLeg` proposal request. Its duration was not recorded in
-this review:
+The latest Phase 4 cleanup verification passed all six integration tests in
+`27.93s` against the disposable sandbox on port `7576`: five scenario tests
+plus the bearer-authenticated test. The suite used the canonical `/api/*`
+routes and nested `bondLeg`/`cashLeg` proposal requests:
 
 | Test | Result |
 | --- | --- |
@@ -419,6 +478,7 @@ this review:
 | `test_isolated_insufficient_cash_does_not_partially_settle` | Passed |
 | `test_isolated_rejection_unlocks_bond_without_moving_cash` | Passed |
 | `test_isolated_observer_contract_is_not_returned_as_owned_holding` | Passed |
+| `test_isolated_bearer_auth_maps_party_and_act_as` | Passed with isolated PostgreSQL |
 
 The suite allocates unique parties and trade IDs for each test. Stop the
 isolated sandbox after the run. The reported run left the regular sandbox on
@@ -451,24 +511,30 @@ backend/.venv/bin/pytest -q backend/tests/test_canton_recording.py
 | `test_the_seller_cannot_approve` | F4 |
 | `test_a_replay_settles_once_and_a_reused_key_is_refused` | F5 |
 | `test_reserved_bonds_cannot_be_proposed_again` | F6 through the API |
+| `test_a_withdrawal_is_recorded_and_unlocks_the_bond` | F3 |
 
-F3 has no test because the API has no withdraw route yet. On 21 Dec 2026 all
-seven passed against SDK 3.8.0 on Windows, and the whole suite run with both
-the sandbox and the database gave 110 passed and none skipped.
+The recording suite includes F3 and the PostgreSQL-backed idempotency cases.
+The latest real-Canton recording result was `10 passed`; the latest
+database-only result was `33 passed, 11 skipped` (the skips are Canton-gated
+recording tests when Canton variables are absent).
 
 The live test must not be described as a MainNet or real-funds test. The
 current implementation has no MainNet, DevNet or real asset configuration.
 
 ## Known limitations
 
-- `X-Dev-Party` is a development selector, not bearer-token authentication.
-- Idempotency records are process-local until #51 moves them to PostgreSQL.
-- There is no `/api/trades/{trade_id}/withdraw` route yet, although the Daml
-  `Withdraw` choice exists.
+- Bearer authentication uses external opaque-token credentials, but there is no
+  production identity provider, token revocation service or refresh-token flow.
+- `X-Dev-Party` remains a development-only bypass and must stay disabled outside
+  an explicitly configured local environment.
+- Idempotency records use PostgreSQL when `DATABASE_URL` is configured. The
+  in-memory fallback requires `CANTON_MEMORY_IDEMPOTENCY_FALLBACK=true` and is
+  not restart-safe or multi-worker-safe.
 - Audit and transaction-log rows are written only when `DATABASE_URL` is set,
   and only for state-changing requests. No route reads them yet.
-- `/api/setup`, `/api/me`, withdrawal, bearer authentication and the audit,
-  log and fee-metric read routes remain planned. The current integration routes
+- `/api/setup` and the audit, log and fee-metric read routes remain planned. The current integration routes
   are canonical `/api/holdings` and `/api/trades` paths, with the former
   `/holdings` and `/settlements` paths retained as compatibility aliases.
-- The frontend still uses its in-memory mock adapter and has not been changed.
+- The frontend supports both the bearer-authenticated HTTP adapter and the
+  in-memory mock adapter. Audit and fee panels remain mock-only until their
+  read endpoints are implemented.

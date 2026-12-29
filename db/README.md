@@ -43,7 +43,7 @@ The commands on this page use the default user and database name from `.env.exam
 | `trades` | proposal that committed on the ledger | Status moves only from `PENDING_APPROVAL` to `SETTLED`, `REJECTED` or `WITHDRAWN`. A trigger refuses any other change |
 | `audit_events` | API request, including refused ones | Append-only: `UPDATE` and `DELETE` are refused, `TRUNCATE` is allowed for resets |
 | `transaction_log` | command submitted to the ledger, committed or rejected | Fee columns are estimates from `docs/fee-assumptions.md` unless `calibrated` is true. `notional` is the cash moved, so only a committed `APPROVE` has one, in the unit named by `currency` |
-| `idempotency_keys` | party and `Idempotency-Key` that got a successful response | Write-once: `UPDATE` is refused, `DELETE` and `TRUNCATE` are allowed. The backend still keeps these records in memory until #51 |
+| `idempotency_keys` | party and `Idempotency-Key` reservation/result | Migration `005` adds validated `PROCESSING`, `COMPLETED`, `FAILED` and `UNCERTAIN` states, leases and controlled finalisation. Original party, action, key, fingerprint and command ID remain immutable. |
 
 `audit_events` and `transaction_log` have no foreign key to `trades`, so a request about a trade that does not exist, or a proposal that was refused (F6), is still logged.
 
@@ -79,13 +79,57 @@ with database.transaction() as conn:
     # log_command(conn, command, error_code="E_INSUFFICIENT_FUNDS")   # rejected by the ledger
 ```
 
-The PostgreSQL tests in `backend/tests/test_db.py` and `backend/tests/test_api_recording.py` run only when `TEST_DATABASE_URL` is set. Each test file gets its own schema with every migration applied, and the schema is dropped afterwards, so pointing it at the Compose database leaves your tables and data alone. While the tests run, `DATABASE_URL` is unset, so the API under test cannot write to your database either:
+The PostgreSQL tests in `backend/tests/test_db.py` and `backend/tests/test_api_recording.py` run only when `TEST_DATABASE_URL` is set. Each test file gets its own schema with migrations `001` through `005` applied, and the schema is dropped afterwards. While the tests run, `DATABASE_URL` is unset, so the API under test cannot write to a separate application database:
 
 ```bash
 TEST_DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/pytest -q -m database
 ```
 
-`backend/tests/test_canton_recording.py` sends the demo cases through the API to a disposable Canton sandbox and checks the rows each one records from Canton's real replies (#44 and #45): the happy path, F1, F2 both ways, F4, F5 and F6. F3 is missing because the API has no withdraw route. These tests also need the sandbox on port 7576 and the integration variables in `backend/README.md`, and are skipped without them. A timeout or a 5xx cannot be produced on demand on the sandbox, so only the fake-ledger tests in `test_api_recording.py` cover those rows.
+### Disposable PostgreSQL test instance
+
+For a safe local run on macOS, use a separate PostgreSQL 16 cluster and
+database rather than the Compose `pgdata` volume or the team's development
+database. The following example uses a temporary directory, port `55432` and
+database `canton_idempotency_test`:
+
+```bash
+brew install postgresql@16                 # only if it is not installed
+PG_BIN="$(brew --prefix postgresql@16)/bin"
+PG_ROOT="$(mktemp -d /private/tmp/canton-pg-test.XXXXXX)"
+mkdir -p "$PG_ROOT/socket"
+"$PG_BIN/initdb" -D "$PG_ROOT/data" --no-locale --encoding=UTF8 -A trust
+"$PG_BIN/pg_ctl" -D "$PG_ROOT/data" \
+  -o "-p 55432 -h 127.0.0.1 -k $PG_ROOT/socket" \
+  -l "$PG_ROOT/postgres.log" start
+"$PG_BIN/createdb" -h "$PG_ROOT/socket" -p 55432 canton_idempotency_test
+
+env -u DATABASE_URL \
+  TEST_DATABASE_URL="postgresql:///canton_idempotency_test?host=$PG_ROOT/socket&port=55432" \
+  backend/.venv/bin/pytest -q -m database
+env -u DATABASE_URL \
+  TEST_DATABASE_URL="postgresql:///canton_idempotency_test?host=$PG_ROOT/socket&port=55432" \
+  backend/.venv/bin/pytest -q -m 'not database and not integration'
+
+"$PG_BIN/pg_ctl" -D "$PG_ROOT/data" stop -m fast
+rm -rf "$PG_ROOT"
+```
+
+The pytest fixture creates a unique `test_<uuid>` schema for each test module,
+runs migrations `001`–`005` inside that schema, and drops it during teardown.
+The application `DATABASE_URL` is deliberately removed from the test process.
+Do not substitute the Compose database, its `pgdata` volume or port `5432` for
+this disposable configuration.
+
+`backend/tests/test_canton_recording.py` sends the demo cases through the API to a disposable Canton sandbox and checks the rows each one records from Canton's real replies (#44 and #45): the happy path, F1, F2 both ways, F3 withdrawal, F4, F5 and F6. These tests also need the sandbox on port 7576 and the integration variables in `backend/README.md`, and are skipped without them. A timeout or a 5xx cannot be produced on demand on the sandbox, so only the fake-ledger tests in `test_api_recording.py` cover those rows.
+
+When `TEST_DATABASE_URL` is set, the shared Canton integration fixture uses the
+same disposable PostgreSQL test schema for `DATABASE_URL`; it applies
+migrations `001`–`005` and drops the schema during teardown. This is the
+preferred mode for the five real-Canton scenario tests and the additional
+bearer-authentication test. Without PostgreSQL, run only the five standalone
+scenario tests with the explicit local setting
+`CANTON_MEMORY_IDEMPOTENCY_FALLBACK=true`; that fallback is not restart-safe or
+multi-worker-safe and must not be used in shared deployments.
 
 ## Recording from the API
 
@@ -143,12 +187,13 @@ The columns follow `transaction_log`, plus `created_count` and `archived_count`.
 
 ## Migrations
 
-Files in `db/migrations/` run in name order, once, when the `pgdata` volume is first created. A new migration does not run on a database that already exists. If your database was created before `002`, `003` or `004` were merged, either apply the missing ones by hand, in order:
+Files in `db/migrations/` run in name order, once, when the `pgdata` volume is first created. A new migration does not run on a database that already exists. If your database was created before `002`, `003`, `004` or `005` were merged, either apply the missing ones by hand, in order:
 
 ```bash
 docker compose exec -T db psql -U canton -d canton -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/002_idempotency_keys.sql
 docker compose exec -T db psql -U canton -d canton -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/003_column_comments.sql
 docker compose exec -T db psql -U canton -d canton -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/004_transaction_log_research_columns.sql
+docker compose exec -T db psql -U canton -d canton -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/005_idempotency_processing.sql
 ```
 
 or start again from an empty database, which deletes all data:
@@ -158,7 +203,7 @@ docker compose down -v
 docker compose up -d db
 ```
 
-Name a new file with the next number, such as `005_what_it_changes.sql`, and never edit a migration that has already been merged.
+Name a new file with the next number, such as `006_what_it_changes.sql`, and never edit a migration that has already been merged.
 
 ## Reset the demo
 
