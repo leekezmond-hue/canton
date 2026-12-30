@@ -96,14 +96,14 @@ def key_record(db, party: str, key: str) -> Any:
         return get_idempotency_record(conn, party, key)
 
 
-def fail_once(function: Any, error: Exception) -> Any:
-    """Wrap ``function`` so that its first call raises ``error`` and later calls run it."""
+def fail_once(function: Any, error: Exception, *, call: int = 1) -> Any:
+    """Wrap ``function`` so that its ``call``-th call raises ``error`` and every other call runs it."""
 
     calls: list[None] = []
 
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        if not calls:
-            calls.append(None)
+        calls.append(None)
+        if len(calls) == call:
             raise error
         return function(*args, **kwargs)
 
@@ -317,6 +317,88 @@ def test_a_reconciled_proposal_records_its_rows(api, db, ledger):  # #94
         (A, "PROPOSE", "lost-proposal", "OK", 200),
     ]
     assert audit[1].detail["reconciled"] is True
+
+
+@pytest.mark.database
+def test_a_retry_after_a_timeout_before_submission_settles_the_trade(api, db, ledger):  # #95
+    propose(api, "never-sent")
+    ledger.fail_next = CantonClientError("Canton request timed out")  # nothing reaches the ledger
+    first = post(api, "/api/trades/never-sent/approve", "BankB", "approve-never-sent")
+    assert (first.status_code, first.json()["errorCode"]) == (502, "E_LEDGER_ERROR")
+    assert key_record(db, B, "approve-never-sent").processing_state == "UNCERTAIN"
+
+    # The retry finds no transaction with the command ID, so it submits the command again.
+    retry = post(api, "/api/trades/never-sent/approve", "BankB", "approve-never-sent")
+    assert retry.json() == {"ok": True, "tradeId": "never-sent", "status": "SETTLED", "replayed": False}
+    replay = post(api, "/api/trades/never-sent/approve", "BankB", "approve-never-sent")
+    assert replay.json() == {**retry.json(), "replayed": True}
+
+    trades, log, audit = stored(db)
+    assert [trade.status for trade in trades] == ["SETTLED"]
+    assert [(row.step, row.outcome, row.command_id) for row in log] == [
+        ("PROPOSE", "COMMITTED", main.command_id("propose-never-sent", A, "PROPOSE")),
+        ("APPROVE", "COMMITTED", main.command_id("approve-never-sent", B, "APPROVE")),
+    ]
+    assert audit_summary(audit)[1:3] == [
+        (B, "APPROVE", "never-sent", "E_LEDGER_ERROR", 502),
+        (B, "APPROVE", "never-sent", "OK", 200),
+    ]
+    assert "reconciled" not in audit[2].detail
+
+
+@pytest.mark.database
+def test_a_read_failure_before_submission_is_not_replayed(api, db, ledger, monkeypatch):  # #95
+    propose(api, "read-failure")
+    monkeypatch.setattr(ledger, "active_contracts", fail_once(ledger.active_contracts, CantonClientError("Canton request timed out")))
+    first = post(api, "/api/trades/read-failure/approve", "BankB", "approve-read-failure")
+    assert (first.status_code, first.json()["errorCode"]) == (502, "E_LEDGER_ERROR")
+    assert key_record(db, B, "approve-read-failure").processing_state == "UNCERTAIN"
+    assert ("TradeProposal", "Accept") not in ledger.exercise_calls
+
+    retry = post(api, "/api/trades/read-failure/approve", "BankB", "approve-read-failure")
+    assert retry.json() == {"ok": True, "tradeId": "read-failure", "status": "SETTLED", "replayed": False}
+    assert key_record(db, B, "approve-read-failure").processing_state == "COMPLETED"
+
+
+@pytest.mark.database
+def test_a_duplicate_command_answer_keeps_the_key_uncertain(api, db, ledger):  # #95
+    propose(api, "in-flight")
+    ledger.fail_next = CantonClientError("Canton request timed out")
+    assert post(api, "/api/trades/in-flight/approve", "BankB", "approve-in-flight").status_code == 502
+    # The resubmitted command meets the first one, which Canton still has in flight.
+    ledger.fail_next = CantonClientError(
+        "Canton returned HTTP 409: Command submission already exists.", status_code=409, code="DUPLICATE_COMMAND",
+    )
+    second = post(api, "/api/trades/in-flight/approve", "BankB", "approve-in-flight")
+    assert (second.status_code, second.json()["errorCode"]) == (502, "E_LEDGER_ERROR")
+    assert key_record(db, B, "approve-in-flight").processing_state == "UNCERTAIN"
+
+    third = post(api, "/api/trades/in-flight/approve", "BankB", "approve-in-flight")
+    assert third.json()["status"] == "SETTLED"
+
+
+@pytest.mark.database
+def test_a_failed_read_after_a_commit_is_reconciled_without_a_second_log_row(api, db, ledger, monkeypatch):  # #95
+    propose(api, "read-after-commit")
+    # The approval reads the update stream once before the Accept and once after it.
+    monkeypatch.setattr(ledger, "updates", fail_once(ledger.updates, CantonClientError("Canton request timed out"), call=2))
+    first = post(api, "/api/trades/read-after-commit/approve", "BankB", "approve-read-after-commit")
+    assert (first.status_code, first.json()["errorCode"]) == (502, "E_LEDGER_ERROR")
+    assert key_record(db, B, "approve-read-after-commit").processing_state == "UNCERTAIN"
+
+    retry = post(api, "/api/trades/read-after-commit/approve", "BankB", "approve-read-after-commit")
+    assert retry.json() == {"ok": True, "tradeId": "read-after-commit", "status": "SETTLED", "replayed": False}
+    assert ledger.exercise_calls.count(("TradeProposal", "Accept")) == 1
+
+    trades, log, audit = stored(db)
+    assert [(trade.status, trade.settle_update_id) for trade in trades] == [("SETTLED", "update-2")]
+    assert [(row.step, row.update_id) for row in log] == [("PROPOSE", "update-1"), ("APPROVE", "update-2")]
+    assert audit_summary(audit)[1:] == [
+        (B, "APPROVE", "read-after-commit", "E_LEDGER_ERROR", 502),
+        (B, "APPROVE", "read-after-commit", "OK", 200),
+    ]
+    assert audit[2].detail["reconciled"] is True
+    assert key_record(db, B, "approve-read-after-commit").processing_state == "COMPLETED"
 
 
 @pytest.mark.database

@@ -595,7 +595,16 @@ def reserve_request(record: RequestRecord, action: str, key: str, body: dict[str
 
 
 def reconcile_request(record: RequestRecord, action: str, trade_id: str) -> Optional[dict[str, Any]]:
-    """Confirm an old command only when Canton returns that exact command ID."""
+    """Look for the command an earlier attempt with this key may have submitted.
+
+    When Canton's update stream has a transaction with that exact command ID,
+    the request is answered from it. When it has none, the command was never
+    submitted, was refused or is still in flight, so this returns None and the
+    route runs the request again with the same command ID. Canton refuses a
+    second copy of a command it already has (DUPLICATE_COMMAND), and a copy
+    whose contract the first one consumed (CONTRACT_NOT_FOUND), so nothing
+    can settle twice. Any error from then on keeps the key UNCERTAIN.
+    """
 
     if not record.idempotency_reconcile or not record.idempotency_command_id:
         return None
@@ -605,7 +614,7 @@ def reconcile_request(record: RequestRecord, action: str, trade_id: str) -> Opti
         raise ApiErrorException(502, "E_LEDGER_ERROR", f"The previous request outcome is still uncertain: {exc}") from exc
     committed = next((item for item in transactions if item.get("commandId") == record.idempotency_command_id), None)
     if committed is None:
-        raise ApiErrorException(502, "E_LEDGER_ERROR", "The previous request outcome is still uncertain. Retry with the same Idempotency-Key.")
+        return None
     trade = find_trade(record.actor, trade_id)
     expected = {
         "PROPOSE": "PENDING_APPROVAL",
@@ -660,6 +669,18 @@ def recorded_request(
     except ApiErrorException as exc:
         if record.actor == ANONYMOUS and x_dev_party:
             record.detail["devParty"] = x_dev_party
+        if record.idempotency_reserved and (
+            record.idempotency_uncertain or record.reply is not None or record.idempotency_reconcile or exc.status_code >= 500
+        ):
+            # Only a refusal (4xx) is stored as FAILED and replayed. After a command that may
+            # have committed (or did, and only the answer failed), a retry of such a command,
+            # or a server error that a retry may not get again, the key stays UNCERTAIN, and a
+            # retry looks for the command in Canton before it runs the request again.
+            record.idempotency_uncertain = True
+            try:
+                coordinator.mark_uncertain(party=record.actor, key=record.idempotency_key or "", owner=record.idempotency_owner)
+            except Exception:
+                logging.getLogger(__name__).exception("Could not mark the Idempotency-Key %r as uncertain", record.idempotency_key)
         if record.idempotency_reserved and not record.idempotency_uncertain:
             record.idempotency_final_state = "FAILED"
             record.idempotency_response = exc.body
@@ -756,7 +777,6 @@ def action(
         record.canton_status = exc.status_code
         if record.idempotency_reserved and (exc.definite_answer is not True and (exc.status_code is None or exc.status_code >= 500)):
             record.idempotency_uncertain = True
-            idempotency().mark_uncertain(party=actor, key=key, owner=record.idempotency_owner)
         raise ledger_error(exc) from exc
     # Set before the read below, so the stored trade follows the ledger even if that read fails.
     resulting_status: TradeStatus = {
@@ -968,7 +988,6 @@ def propose(trade: SettlementProposalRequest, record: RequestRecord, idempotency
         record.canton_status = exc.status_code
         if record.idempotency_reserved and (exc.definite_answer is not True and (exc.status_code is None or exc.status_code >= 500)):
             record.idempotency_uncertain = True
-            idempotency().mark_uncertain(party=seller, key=key, owner=record.idempotency_owner)
         raise ledger_error(exc) from exc
 
     proposed = find_trade(seller, trade_id)

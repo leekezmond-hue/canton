@@ -17,12 +17,12 @@ import logging
 from typing import Any, Mapping, Optional
 
 try:  # Works both with `uvicorn main:app` from backend and package imports.
-    from .db import Connection, Database, get_trade, insert_audit_event, insert_trade, update_trade_status
+    from .db import Connection, Database, get_trade, insert_audit_event, insert_trade, list_transaction_log, update_trade_status
     from .db_models import AuditAction, NewAuditEvent, NewTrade
     from .idempotency import IdempotencyCoordinator
     from .transaction_logger import LedgerCommand, log_command
 except ImportError:  # pragma: no cover - exercised by the documented uvicorn command
-    from db import Connection, Database, get_trade, insert_audit_event, insert_trade, update_trade_status
+    from db import Connection, Database, get_trade, insert_audit_event, insert_trade, list_transaction_log, update_trade_status
     from db_models import AuditAction, NewAuditEvent, NewTrade
     from idempotency import IdempotencyCoordinator
     from transaction_logger import LedgerCommand, log_command
@@ -123,7 +123,10 @@ def _write_rows(conn: Connection, record: RequestRecord, *, outcome: str, http_s
     if message:
         detail["message"] = message
     if record.command is not None and record.reply is not None:
-        log_command(conn, record.command, response=record.reply)
+        # A retry that reconciles a command can find it already logged by the request
+        # that submitted it, when that request got its reply but failed afterwards.
+        if not _already_logged(conn, record.command, record.reply):
+            log_command(conn, record.command, response=record.reply)
     # Canton answers a command it refuses, such as one whose Daml assertion fails, with an
     # HTTP 4xx. A timeout or a lost connection has no status and a 5xx says nothing about
     # the command, which may still have committed, so those get no row.
@@ -135,6 +138,11 @@ def _write_rows(conn: Connection, record: RequestRecord, *, outcome: str, http_s
         actor=record.actor, action=record.action, trade_id=record.trade_id, outcome=outcome,
         http_status=http_status, idempotency_key=record.idempotency_key, detail=detail,
     ))
+
+
+def _already_logged(conn: Connection, command: LedgerCommand, reply: Mapping[str, Any]) -> bool:
+    update_id = (reply.get("transaction") or {}).get("updateId")
+    return update_id is not None and any(row.update_id == update_id for row in list_transaction_log(conn, command.trade_id))
 
 
 def _store_trade(conn: Connection, record: RequestRecord) -> None:

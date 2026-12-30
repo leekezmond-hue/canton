@@ -149,6 +149,7 @@ When `DATABASE_URL` is set, the API opens the database at startup and records ev
 - `audit_events.actor` is the calling bank's full party id, or `anonymous` when `X-Dev-Party` is missing or names no bank. In that case `detail.devParty` keeps the header's value.
 - `audit_events.detail` holds the request body, the Canton `commandId` when a command was submitted, and the error message when the request was refused.
 - An approval or rejection of a trade that has no row yet, because it was proposed while recording was off, adds the row with its final status.
+- A ledger update gets one `transaction_log` row. A retry that reconciles a command does not log it again when the request that submitted it already did, which happens when that request got Canton's reply but failed afterwards.
 - Reads (`GET`) are not recorded, and neither are requests that fail FastAPI's own validation (the `422 {"detail": [...]}` responses).
 
 ```bash

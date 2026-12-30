@@ -116,10 +116,13 @@ are `PROCESSING`, `COMPLETED`, `FAILED` and `UNCERTAIN`.
 Identical completed retries return the stored response with `replayed: true`.
 Conflicting reuse returns `409 E_DUPLICATE_REQUEST`; a concurrent retry returns
 `409 E_REQUEST_IN_PROGRESS`. A timeout or lost response is stored as
-`UNCERTAIN`. Retrying then performs bounded command/update reconciliation and
-does not submit a new command merely because an update query did not find the
-command. Bearer authentication is implemented for the live API; token
-revocation and a production identity provider remain out of scope.
+`UNCERTAIN`. A retry then looks for the command ID in Canton's update stream
+and answers from the transaction it finds. When it finds none, it submits the
+command again with the same command ID, and Canton refuses a second copy of a
+command it already has, so a trade cannot settle twice. Other server errors
+also leave the key `UNCERTAIN`, so only refusals (4xx) are stored as `FAILED`
+and replayed. Bearer authentication is implemented for the live API;
+token revocation and a production identity provider remain out of scope.
 
 For the implemented routes, `Idempotency-Key` is required on
 `POST /api/trades` and both action routes. A missing or overlong key returns
