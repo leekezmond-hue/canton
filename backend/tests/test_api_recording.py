@@ -9,17 +9,22 @@ is set. The last test needs no database.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import os
 from typing import Any, Iterator, Optional
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 import psycopg
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
 import pytest
 
 from backend import idempotency, main, recording
 from backend.canton_client import CantonClientError
 from backend.db import get_idempotency_record, list_audit_events, list_trades, list_transaction_log
+from backend.tests.conftest import MIGRATIONS
 from backend.tests.test_api import A, B, BOND_ISSUER, CASH_ISSUER, FakeLedger, FakeSettings, propose
 
 
@@ -399,6 +404,99 @@ def test_a_failed_read_after_a_commit_is_reconciled_without_a_second_log_row(api
     ]
     assert audit[2].detail["reconciled"] is True
     assert key_record(db, B, "approve-read-after-commit").processing_state == "COMPLETED"
+
+
+@pytest.mark.database
+def test_a_retried_proposal_is_answered_after_the_buyer_approved(api, db, ledger):  # #97
+    body = {"buyer": "BankB", "bonds": "100", "cash": "500", "tradeId": "approved-first"}
+    ledger.timeout_next = True
+    assert post(api, "/api/trades", "BankA", "propose-approved-first", body).status_code == 502
+    approved = post(api, "/api/trades/approved-first/approve", "BankB", "approve-approved-first")
+    assert approved.json()["status"] == "SETTLED"
+
+    retry = post(api, "/api/trades", "BankA", "propose-approved-first", body)
+    assert retry.status_code == 200, retry.text
+    assert (retry.json()["tradeId"], retry.json()["status"]) == ("approved-first", "SETTLED")
+    assert key_record(db, A, "propose-approved-first").processing_state == "COMPLETED"
+
+    trades, log, audit = stored(db)
+    assert [(trade.status, trade.settle_update_id) for trade in trades] == [("SETTLED", "update-2")]
+    assert sorted((row.step, row.update_id) for row in log) == [("APPROVE", "update-2"), ("PROPOSE", "update-1")]
+    assert audit_summary(audit)[2] == (A, "PROPOSE", "approved-first", "OK", 200)
+    assert audit[2].detail["reconciled"] is True
+
+
+@pytest.mark.database
+def test_a_retry_during_a_request_gets_409_and_the_request_keeps_its_rows(api, db, ledger, monkeypatch):  # #97
+    propose(api, "slow")
+    retries: list[Any] = []
+    exercise = ledger.exercise
+
+    def retry_while_submitting(*args: Any, **kwargs: Any) -> Any:
+        if args[2] == "Accept":
+            # The lease must still cover the reads after the submission, so a retry cannot take the key over.
+            lease = key_record(db, B, "approve-slow").lease_expires_at
+            assert lease - datetime.now(timezone.utc) > timedelta(seconds=60)
+            retries.append(post(api, "/api/trades/slow/approve", "BankB", "approve-slow"))
+        return exercise(*args, **kwargs)
+
+    monkeypatch.setattr(ledger, "exercise", retry_while_submitting)
+    response = post(api, "/api/trades/slow/approve", "BankB", "approve-slow")
+
+    assert response.json() == {"ok": True, "tradeId": "slow", "status": "SETTLED", "replayed": False}
+    assert [(retry.status_code, retry.json()["errorCode"]) for retry in retries] == [(409, "E_REQUEST_IN_PROGRESS")]
+    assert ledger.exercise_calls.count(("TradeProposal", "Accept")) == 1
+    assert key_record(db, B, "approve-slow").processing_state == "COMPLETED"
+    trades, log, audit = stored(db)
+    assert [trade.status for trade in trades] == ["SETTLED"]
+    assert [(row.step, row.outcome) for row in log] == [("PROPOSE", "COMMITTED"), ("APPROVE", "COMMITTED")]
+    assert audit_summary(audit)[1:] == [
+        (B, "APPROVE", "slow", "E_REQUEST_IN_PROGRESS", 409),
+        (B, "APPROVE", "slow", "OK", 200),
+    ]
+
+
+@pytest.fixture
+def schema_without_005(database) -> Iterator[str]:
+    """A database URL whose schema has migrations 001 to 004 only, like one created before PR #92."""
+
+    url = os.environ["TEST_DATABASE_URL"]
+    schema = f"test_{uuid4().hex[:12]}"
+    with psycopg.connect(url, autocommit=True) as admin:
+        admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        admin.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+        for path in sorted(MIGRATIONS.glob("00[1-4]_*.sql")):
+            admin.execute(path.read_text(encoding="utf-8"))
+    try:
+        yield make_conninfo(url, options=f"-c search_path={schema}")
+    finally:
+        with psycopg.connect(url, autocommit=True) as admin:
+            admin.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+@pytest.mark.database
+def test_a_database_without_migration_005_gives_the_503_body(schema_without_005, monkeypatch, caplog):  # #97
+    monkeypatch.setenv("DATABASE_URL", schema_without_005)
+    monkeypatch.setattr(main, "settings", FakeSettings())
+    main.app.state.canton_client = ReplyingLedger()
+    main.app.state.idempotency = main.IdempotencyStore()
+    with TestClient(main.app) as client:
+        response = post(client, "/api/trades", "BankA", "propose-old-schema", {"buyer": "BankB", "bonds": "100", "cash": "500"})
+
+    assert response.status_code == 503
+    assert response.json()["errorCode"] == "E_LEDGER_ERROR"
+    assert main.app.state.canton_client.exercise_calls == []
+    assert "Could not reserve the Idempotency-Key" in caplog.text
+    assert "does not exist" in caplog.text  # the cause: a 005 column such as processing_state
+
+
+@pytest.mark.database
+def test_a_reservation_that_finds_no_row_gives_the_503_body(api, db, ledger, monkeypatch):  # #97
+    lost = LookupError("idempotency key 'propose-lost-row' disappeared during reservation")
+    monkeypatch.setattr(idempotency, "reserve_idempotency_record", fail_once(idempotency.reserve_idempotency_record, lost))
+    response = post(api, "/api/trades", "BankA", "propose-lost-row", {"buyer": "BankB", "bonds": "100", "cash": "500"})
+    assert (response.status_code, response.json()["errorCode"]) == (503, "E_LEDGER_ERROR")
+    assert ledger.exercise_calls == []
 
 
 @pytest.mark.database

@@ -571,6 +571,7 @@ def reserve_request(record: RequestRecord, action: str, key: str, body: dict[str
             party=record.actor, action=action, key=key, request_hash=fingerprint, command_id=command,
         )
     except IdempotencyUnavailable as exc:
+        logging.getLogger(__name__).error("Could not reserve the Idempotency-Key: %s", exc.__cause__ or exc)
         raise ApiErrorException(503, "E_LEDGER_ERROR", "PostgreSQL is unavailable; the request was not submitted to Canton.") from exc
     if reservation.kind == "CONFLICT":
         raise ApiErrorException(409, "E_DUPLICATE_REQUEST", "This Idempotency-Key was already used for a different request.")
@@ -616,13 +617,11 @@ def reconcile_request(record: RequestRecord, action: str, trade_id: str) -> Opti
     if committed is None:
         return None
     trade = find_trade(record.actor, trade_id)
-    expected = {
-        "PROPOSE": "PENDING_APPROVAL",
-        "APPROVE": "SETTLED",
-        "REJECT": "REJECTED",
-        "WITHDRAW": "WITHDRAWN",
-    }[action]
-    if trade.status != expected:
+    # A proposal that committed can be approved, rejected or withdrawn before its retry
+    # arrives, so it is answered with the trade as it is now. The other actions close the
+    # trade, so the trade must show the status their command leaves.
+    expected = {"APPROVE": "SETTLED", "REJECT": "REJECTED", "WITHDRAW": "WITHDRAWN"}.get(action)
+    if expected is not None and trade.status != expected:
         raise ApiErrorException(502, "E_LEDGER_ERROR", "Canton recorded the command, but its resulting trade state is not available yet.")
     # The update stream holds the committed transaction, with the update id, offset and
     # effectiveAt that the lost reply had, so the request writes the same rows as one
@@ -633,7 +632,7 @@ def reconcile_request(record: RequestRecord, action: str, trade_id: str) -> Opti
     )
     record.reply = {"transaction": committed}
     record.detail["reconciled"] = True
-    record.trade = trade
+    record.trade = replace(trade, status="PENDING_APPROVAL") if action == "PROPOSE" else trade
     if action == "PROPOSE":
         response: dict[str, Any] = trade_response(trade).model_dump()
     else:

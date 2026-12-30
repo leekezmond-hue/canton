@@ -150,7 +150,8 @@ def _store_trade(conn: Connection, record: RequestRecord) -> None:
 
     A trade proposed while recording was off has no row yet, so closing it adds
     the row with its final status. A settled trade's time is the ``Accept``
-    transaction's ``effectiveAt``.
+    transaction's ``effectiveAt``. A proposal never changes an existing row: a
+    retried proposal can be reconciled after its trade was already closed.
     """
 
     trade = record.trade
@@ -165,5 +166,5 @@ def _store_trade(conn: Connection, record: RequestRecord) -> None:
     stored = get_trade(conn, row.trade_id)
     if stored is None:
         insert_trade(conn, row)
-    elif stored.status != row.status:
+    elif row.status != "PENDING_APPROVAL" and stored.status != row.status:
         update_trade_status(conn, row.trade_id, row.status, settle_update_id=row.settle_update_id, settled_at=row.settled_at)

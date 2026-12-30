@@ -71,7 +71,9 @@ SHA-256 request fingerprint and deterministic Canton `commandId`. Only the
 reservation owner may submit the command. An identical completed retry returns
 the stored result with `replayed: true`; a conflicting body or operation returns
 `409 E_DUPLICATE_REQUEST`. A concurrent retry returns `409 E_REQUEST_IN_PROGRESS`
-and can safely retry with the same key.
+and can safely retry with the same key. The reservation's lease lasts 120
+seconds, longer than the slowest request, so a worker that stops in the middle
+of a request holds its key for up to that long.
 
 Reservations use `PROCESSING`, `COMPLETED`, `FAILED` and `UNCERTAIN` states.
 `FAILED` stores a refusal (a 4xx) and is replayed like a completed result.
