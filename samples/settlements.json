@@ -1,0 +1,743 @@
+[
+  {
+    "case": "happy-path",
+    "description": "BankB approves, and one Canton transaction moves 100 MOCK-BOND to BankB and 500 MOCK-CASH to BankA.",
+    "trades": [
+      {
+        "trade_id": "sample-happy",
+        "seller": "BankA",
+        "buyer": "BankB",
+        "bond_instrument": "MOCK-BOND",
+        "bond_issuer": "BondIssuer",
+        "quantity": "100.0000000000",
+        "cash_instrument": "MOCK-CASH",
+        "cash_issuer": "CashIssuer",
+        "price": "500.0000000000",
+        "status": "SETTLED",
+        "proposal_cid": "00fadd19d2e1b9723b8a7f0be6570e73133a27d5664c584950b7529f4eac27afebca1212205671f31a5291aa506e3ece5e65ce15653412458562b4256ccfb0bf9bf4e35869",
+        "settle_update_id": "12202792582b06f997ed02146faec8d682f2b2669627c7a6e12706f1b1e1037924dd",
+        "settled_at": "2026-12-30T17:42:35.093177Z",
+        "created_at": "2026-12-30T17:42:34.999947Z",
+        "updated_at": "2026-12-30T17:42:35.942394Z"
+      }
+    ],
+    "timeline": [
+      {
+        "at": "2026-12-30T17:42:34.999947Z",
+        "trade_id": "sample-happy",
+        "party": "BankA",
+        "action": "PROPOSE",
+        "http_status": 200,
+        "outcome": "OK",
+        "status": "PENDING_APPROVAL",
+        "idempotency_key": "sample-happy-propose",
+        "replayed": false,
+        "command_id": "fastapi-99c2758b0831f4b8571fbd8b3e30ac6352c38d45f6514e2ee639d33cacfc8e95",
+        "message": null
+      },
+      {
+        "at": "2026-12-30T17:42:35.942394Z",
+        "trade_id": "sample-happy",
+        "party": "BankB",
+        "action": "APPROVE",
+        "http_status": 200,
+        "outcome": "OK",
+        "status": "SETTLED",
+        "idempotency_key": "sample-happy-approve",
+        "replayed": false,
+        "command_id": "fastapi-2345a04bca0407b4bc83b64b6d3685f39d771f0a3f92869ae83b51188b0555d7",
+        "message": null
+      },
+      {
+        "at": "2026-12-30T17:42:35.977110Z",
+        "trade_id": "sample-happy",
+        "party": "BankB",
+        "action": "APPROVE",
+        "http_status": 200,
+        "outcome": "OK",
+        "status": "SETTLED",
+        "idempotency_key": "sample-happy-approve",
+        "replayed": true,
+        "command_id": null,
+        "message": null
+      },
+      {
+        "at": "2026-12-30T17:42:36.002223Z",
+        "trade_id": "sample-happy",
+        "party": "BankB",
+        "action": "REJECT",
+        "http_status": 409,
+        "outcome": "E_DUPLICATE_REQUEST",
+        "status": "SETTLED",
+        "idempotency_key": "sample-happy-approve",
+        "replayed": false,
+        "command_id": null,
+        "message": "This Idempotency-Key was already used for a different request."
+      }
+    ],
+    "transaction_log": [
+      {
+        "step": "PROPOSE",
+        "acting_party": "BankA",
+        "outcome": "COMMITTED",
+        "error_code": null,
+        "command_id": "fastapi-99c2758b0831f4b8571fbd8b3e30ac6352c38d45f6514e2ee639d33cacfc8e95",
+        "update_id": "1220519294fca72e01833db227552a99804ca1568f7f44be03d538e455bddd6f05ee",
+        "ledger_offset": 58,
+        "created_templates": [
+          "BondHolding",
+          "TradeProposal"
+        ],
+        "archived_templates": [
+          "BondHolding"
+        ],
+        "notional": "0.0000000000",
+        "currency": "MOCK-CASH",
+        "est_fee_usd": "1.2014400000",
+        "est_cc_burned": "17.5356861371"
+      },
+      {
+        "step": "APPROVE",
+        "acting_party": "BankB",
+        "outcome": "COMMITTED",
+        "error_code": null,
+        "command_id": "fastapi-2345a04bca0407b4bc83b64b6d3685f39d771f0a3f92869ae83b51188b0555d7",
+        "update_id": "12202792582b06f997ed02146faec8d682f2b2669627c7a6e12706f1b1e1037924dd",
+        "ledger_offset": 61,
+        "created_templates": [
+          "CashHolding",
+          "BondHolding"
+        ],
+        "archived_templates": [
+          "TradeProposal",
+          "CashHolding",
+          "BondHolding"
+        ],
+        "notional": "500.0000000000",
+        "currency": "MOCK-CASH",
+        "est_fee_usd": "1.2019200000",
+        "est_cc_burned": "17.5426920046"
+      }
+    ]
+  },
+  {
+    "case": "F1",
+    "description": "BankB rejects. The proposal is archived and BankA's bonds are unlocked.",
+    "trades": [
+      {
+        "trade_id": "sample-f1",
+        "seller": "BankA",
+        "buyer": "BankB",
+        "bond_instrument": "MOCK-BOND",
+        "bond_issuer": "BondIssuer",
+        "quantity": "100.0000000000",
+        "cash_instrument": "MOCK-CASH",
+        "cash_issuer": "CashIssuer",
+        "price": "500.0000000000",
+        "status": "REJECTED",
+        "proposal_cid": "0094d03844ad461632637bbff984602b421060e7a84bb2ad0787b5d38036051b12ca121220903d2e0d66bb7cb69923c684bd8b33c4ffeb66e1998d9f75740ca7205cdb53e9",
+        "settle_update_id": null,
+        "settled_at": null,
+        "created_at": "2026-12-30T17:42:23.514048Z",
+        "updated_at": "2026-12-30T17:42:24.605715Z"
+      }
+    ],
+    "timeline": [
+      {
+        "at": "2026-12-30T17:42:23.514048Z",
+        "trade_id": "sample-f1",
+        "party": "BankA",
+        "action": "PROPOSE",
+        "http_status": 200,
+        "outcome": "OK",
+        "status": "PENDING_APPROVAL",
+        "idempotency_key": "sample-f1-propose",
+        "replayed": false,
+        "command_id": "fastapi-b60bdf32b3cc042f88b2f9007a2be0af85da0c6b041730e18949d50927cc7676",
+        "message": null
+      },
+      {
+        "at": "2026-12-30T17:42:24.605715Z",
+        "trade_id": "sample-f1",
+        "party": "BankB",
+        "action": "REJECT",
+        "http_status": 200,
+        "outcome": "OK",
+        "status": "REJECTED",
+        "idempotency_key": "sample-f1-reject",
+        "replayed": false,
+        "command_id": "fastapi-f8a9fbc631a1a6c2941e26091a97d3015f091c8ef895d705cc26ef537a580694",
+        "message": null
+      }
+    ],
+    "transaction_log": [
+      {
+        "step": "PROPOSE",
+        "acting_party": "BankA",
+        "outcome": "COMMITTED",
+        "error_code": null,
+        "command_id": "fastapi-b60bdf32b3cc042f88b2f9007a2be0af85da0c6b041730e18949d50927cc7676",
+        "update_id": "1220e915cc55d3eac1549023f792dd651a2ad33f0cb9e136a0dd4d5cb3fbdd620d89",
+        "ledger_offset": 28,
+        "created_templates": [
+          "BondHolding",
+          "TradeProposal"
+        ],
+        "archived_templates": [
+          "BondHolding"
+        ],
+        "notional": "0.0000000000",
+        "currency": "MOCK-CASH",
+        "est_fee_usd": "1.2014400000",
+        "est_cc_burned": "17.5356861371"
+      },
+      {
+        "step": "REJECT",
+        "acting_party": "BankB",
+        "outcome": "COMMITTED",
+        "error_code": null,
+        "command_id": "fastapi-f8a9fbc631a1a6c2941e26091a97d3015f091c8ef895d705cc26ef537a580694",
+        "update_id": "12206a1e8b8f6e88328e439c0b64fdafe2db0a97abf9befb6da268c4fdde7147f0d5",
+        "ledger_offset": 31,
+        "created_templates": [
+          "BondHolding"
+        ],
+        "archived_templates": [
+          "TradeProposal",
+          "BondHolding"
+        ],
+        "notional": "0.0000000000",
+        "currency": "MOCK-CASH",
+        "est_fee_usd": "1.2014400000",
+        "est_cc_burned": "17.5356861371"
+      }
+    ]
+  },
+  {
+    "case": "F2",
+    "description": "BankA asks 600 MOCK-CASH and BankB holds 500. The API refuses an approval that names no cash holding before submitting it. Canton rejects an approval that names BankB's 500 MOCK-CASH holding, and nothing moves. BankA then withdraws the proposal to unlock its bonds for the next case.",
+    "trades": [
+      {
+        "trade_id": "sample-f2",
+        "seller": "BankA",
+        "buyer": "BankB",
+        "bond_instrument": "MOCK-BOND",
+        "bond_issuer": "BondIssuer",
+        "quantity": "100.0000000000",
+        "cash_instrument": "MOCK-CASH",
+        "cash_issuer": "CashIssuer",
+        "price": "600.0000000000",
+        "status": "WITHDRAWN",
+        "proposal_cid": "0045d3d1be12dbcab9392f4cbb3b40a3c05137e3808ca7194000d72b0bcbc66e21ca121220e739f1bf31d9fc14e2bc7373068348c402986a97d80fa74ecc6b9d22d29c2cb7",
+        "settle_update_id": null,
+        "settled_at": null,
+        "created_at": "2026-12-30T17:42:25.599004Z",
+        "updated_at": "2026-12-30T17:42:27.532598Z"
+      }
+    ],
+    "timeline": [
+      {
+        "at": "2026-12-30T17:42:25.599004Z",
+        "trade_id": "sample-f2",
+        "party": "BankA",
+        "action": "PROPOSE",
+        "http_status": 200,
+        "outcome": "OK",
+        "status": "PENDING_APPROVAL",
+        "idempotency_key": "sample-f2-propose",
+        "replayed": false,
+        "command_id": "fastapi-43071add0bf33ff9f733df0f3b248404df914d86e17ea659f3a167946d8d2849",
+        "message": null
+      },
+      {
+        "at": "2026-12-30T17:42:25.831063Z",
+        "trade_id": "sample-f2",
+        "party": "BankB",
+        "action": "APPROVE",
+        "http_status": 422,
+        "outcome": "E_INSUFFICIENT_FUNDS",
+        "status": "PENDING_APPROVAL",
+        "idempotency_key": "sample-f2-approve",
+        "replayed": false,
+        "command_id": null,
+        "message": "No suitable cash holding is visible to the buyer."
+      },
+      {
+        "at": "2026-12-30T17:42:26.411715Z",
+        "trade_id": "sample-f2",
+        "party": "BankB",
+        "action": "APPROVE",
+        "http_status": 422,
+        "outcome": "E_INSUFFICIENT_FUNDS",
+        "status": "PENDING_APPROVAL",
+        "idempotency_key": "sample-f2-approve-with-holding",
+        "replayed": false,
+        "command_id": "fastapi-dd0fa5a1faf0487dbd8ea7ad0604d94ad872c6ac845454d24acc86f42735aeee",
+        "message": "Canton returned HTTP 400: Interpretation error: Error: User failure: UNHANDLED_EXCEPTION/DA.Exception.AssertionFailed:AssertionFailed (error category 9): E_INSUFFICIENT_FUNDS"
+      },
+      {
+        "at": "2026-12-30T17:42:27.532598Z",
+        "trade_id": "sample-f2",
+        "party": "BankA",
+        "action": "WITHDRAW",
+        "http_status": 200,
+        "outcome": "OK",
+        "status": "WITHDRAWN",
+        "idempotency_key": "sample-f2-withdraw",
+        "replayed": false,
+        "command_id": "fastapi-552b04c92a6b440c615a099e94f1d180256ef6de417db7f14b9d607b04c1886c",
+        "message": null
+      }
+    ],
+    "transaction_log": [
+      {
+        "step": "PROPOSE",
+        "acting_party": "BankA",
+        "outcome": "COMMITTED",
+        "error_code": null,
+        "command_id": "fastapi-43071add0bf33ff9f733df0f3b248404df914d86e17ea659f3a167946d8d2849",
+        "update_id": "1220286607531507c6b2f40cfac8a201689d6275366041fa56e78b7a79c98de218f3",
+        "ledger_offset": 34,
+        "created_templates": [
+          "BondHolding",
+          "TradeProposal"
+        ],
+        "archived_templates": [
+          "BondHolding"
+        ],
+        "notional": "0.0000000000",
+        "currency": "MOCK-CASH",
+        "est_fee_usd": "1.2014400000",
+        "est_cc_burned": "17.5356861371"
+      },
+      {
+        "step": "APPROVE",
+        "acting_party": "BankB",
+        "outcome": "REJECTED",
+        "error_code": "E_INSUFFICIENT_FUNDS",
+        "command_id": "fastapi-dd0fa5a1faf0487dbd8ea7ad0604d94ad872c6ac845454d24acc86f42735aeee",
+        "update_id": null,
+        "ledger_offset": null,
+        "created_templates": [],
+        "archived_templates": [],
+        "notional": "0.0000000000",
+        "currency": "MOCK-CASH",
+        "est_fee_usd": "0.0000000000",
+        "est_cc_burned": "0.0000000000"
+      },
+      {
+        "step": "WITHDRAW",
+        "acting_party": "BankA",
+        "outcome": "COMMITTED",
+        "error_code": null,
+        "command_id": "fastapi-552b04c92a6b440c615a099e94f1d180256ef6de417db7f14b9d607b04c1886c",
+        "update_id": "1220743e45fa5fe92c346b429f2d0e2a75b0d2ee5428fcd87661f8427585b0b2d3a9",
+        "ledger_offset": 37,
+        "created_templates": [
+          "BondHolding"
+        ],
+        "archived_templates": [
+          "TradeProposal",
+          "BondHolding"
+        ],
+        "notional": "0.0000000000",
+        "currency": "MOCK-CASH",
+        "est_fee_usd": "1.2014400000",
+        "est_cc_burned": "17.5356861371"
+      }
+    ]
+  },
+  {
+    "case": "F3",
+    "description": "BankA withdraws before BankB decides. The proposal is archived and the bonds are unlocked.",
+    "trades": [
+      {
+        "trade_id": "sample-f3",
+        "seller": "BankA",
+        "buyer": "BankB",
+        "bond_instrument": "MOCK-BOND",
+        "bond_issuer": "BondIssuer",
+        "quantity": "100.0000000000",
+        "cash_instrument": "MOCK-CASH",
+        "cash_issuer": "CashIssuer",
+        "price": "500.0000000000",
+        "status": "WITHDRAWN",
+        "proposal_cid": "0089f745dc5cbffb637ddb1ad7ee4de868386d243d343c36b92abde659d126ad24ca12122090ce040ed9013ad0a8d1f18d113fa269338a1e08ce66ecc23c5e6cce0c75a94d",
+        "settle_update_id": null,
+        "settled_at": null,
+        "created_at": "2026-12-30T17:42:28.801570Z",
+        "updated_at": "2026-12-30T17:42:30.003072Z"
+      }
+    ],
+    "timeline": [
+      {
+        "at": "2026-12-30T17:42:28.801570Z",
+        "trade_id": "sample-f3",
+        "party": "BankA",
+        "action": "PROPOSE",
+        "http_status": 200,
+        "outcome": "OK",
+        "status": "PENDING_APPROVAL",
+        "idempotency_key": "sample-f3-propose",
+        "replayed": false,
+        "command_id": "fastapi-55af8b8a1a413c11e7d72823568673dd9cfc978d62836569c083ec987c972518",
+        "message": null
+      },
+      {
+        "at": "2026-12-30T17:42:30.003072Z",
+        "trade_id": "sample-f3",
+        "party": "BankA",
+        "action": "WITHDRAW",
+        "http_status": 200,
+        "outcome": "OK",
+        "status": "WITHDRAWN",
+        "idempotency_key": "sample-f3-withdraw",
+        "replayed": false,
+        "command_id": "fastapi-7ce24543dc1a828b25dc1a5dcb2e0cac944b75f92660e0065fe29c2362550956",
+        "message": null
+      }
+    ],
+    "transaction_log": [
+      {
+        "step": "PROPOSE",
+        "acting_party": "BankA",
+        "outcome": "COMMITTED",
+        "error_code": null,
+        "command_id": "fastapi-55af8b8a1a413c11e7d72823568673dd9cfc978d62836569c083ec987c972518",
+        "update_id": "1220fc5e6c4668808c2b32378cc4778942616f0251b27fe73dc84eb6aa69cdb7f826",
+        "ledger_offset": 40,
+        "created_templates": [
+          "BondHolding",
+          "TradeProposal"
+        ],
+        "archived_templates": [
+          "BondHolding"
+        ],
+        "notional": "0.0000000000",
+        "currency": "MOCK-CASH",
+        "est_fee_usd": "1.2014400000",
+        "est_cc_burned": "17.5356861371"
+      },
+      {
+        "step": "WITHDRAW",
+        "acting_party": "BankA",
+        "outcome": "COMMITTED",
+        "error_code": null,
+        "command_id": "fastapi-7ce24543dc1a828b25dc1a5dcb2e0cac944b75f92660e0065fe29c2362550956",
+        "update_id": "1220978392336c337ffed57c3ca6db6e5dc7c8aae4dca5d4eb3dc2f462540d0996cb",
+        "ledger_offset": 43,
+        "created_templates": [
+          "BondHolding"
+        ],
+        "archived_templates": [
+          "TradeProposal",
+          "BondHolding"
+        ],
+        "notional": "0.0000000000",
+        "currency": "MOCK-CASH",
+        "est_fee_usd": "1.2014400000",
+        "est_cc_burned": "17.5356861371"
+      }
+    ]
+  },
+  {
+    "case": "F4",
+    "description": "BankA tries to approve its own proposal and gets 403 before anything is submitted. BankA then withdraws the proposal.",
+    "trades": [
+      {
+        "trade_id": "sample-f4",
+        "seller": "BankA",
+        "buyer": "BankB",
+        "bond_instrument": "MOCK-BOND",
+        "bond_issuer": "BondIssuer",
+        "quantity": "100.0000000000",
+        "cash_instrument": "MOCK-CASH",
+        "cash_issuer": "CashIssuer",
+        "price": "500.0000000000",
+        "status": "WITHDRAWN",
+        "proposal_cid": "00ee94a67164f807546d0df9f24aae96fa7e7c073562ee268a105040de12914f63ca121220767b462e2414b5b340f4686f625b142d6333a21edc19e0757babb1e7289151f0",
+        "settle_update_id": null,
+        "settled_at": null,
+        "created_at": "2026-12-30T17:42:30.972593Z",
+        "updated_at": "2026-12-30T17:42:31.911675Z"
+      }
+    ],
+    "timeline": [
+      {
+        "at": "2026-12-30T17:42:30.972593Z",
+        "trade_id": "sample-f4",
+        "party": "BankA",
+        "action": "PROPOSE",
+        "http_status": 200,
+        "outcome": "OK",
+        "status": "PENDING_APPROVAL",
+        "idempotency_key": "sample-f4-propose",
+        "replayed": false,
+        "command_id": "fastapi-afbf18a68c2040d08eed72806fa47cc6676f43d33f04b976657a8b51d563f9a2",
+        "message": null
+      },
+      {
+        "at": "2026-12-30T17:42:31.047970Z",
+        "trade_id": "sample-f4",
+        "party": "BankA",
+        "action": "APPROVE",
+        "http_status": 403,
+        "outcome": "E_UNAUTHORIZED",
+        "status": "PENDING_APPROVAL",
+        "idempotency_key": "sample-f4-approve",
+        "replayed": false,
+        "command_id": null,
+        "message": "This party cannot perform the requested action."
+      },
+      {
+        "at": "2026-12-30T17:42:31.911675Z",
+        "trade_id": "sample-f4",
+        "party": "BankA",
+        "action": "WITHDRAW",
+        "http_status": 200,
+        "outcome": "OK",
+        "status": "WITHDRAWN",
+        "idempotency_key": "sample-f4-withdraw",
+        "replayed": false,
+        "command_id": "fastapi-81a021c25aa9c74d5827b17e60b62ebda3871e007b364a7147c3dd2283e3371b",
+        "message": null
+      }
+    ],
+    "transaction_log": [
+      {
+        "step": "PROPOSE",
+        "acting_party": "BankA",
+        "outcome": "COMMITTED",
+        "error_code": null,
+        "command_id": "fastapi-afbf18a68c2040d08eed72806fa47cc6676f43d33f04b976657a8b51d563f9a2",
+        "update_id": "1220d432fb8ebd9372502755ed221402d38869ec611413aaea27d882810f0210274f",
+        "ledger_offset": 46,
+        "created_templates": [
+          "BondHolding",
+          "TradeProposal"
+        ],
+        "archived_templates": [
+          "BondHolding"
+        ],
+        "notional": "0.0000000000",
+        "currency": "MOCK-CASH",
+        "est_fee_usd": "1.2014400000",
+        "est_cc_burned": "17.5356861371"
+      },
+      {
+        "step": "WITHDRAW",
+        "acting_party": "BankA",
+        "outcome": "COMMITTED",
+        "error_code": null,
+        "command_id": "fastapi-81a021c25aa9c74d5827b17e60b62ebda3871e007b364a7147c3dd2283e3371b",
+        "update_id": "1220b30ef388b1ef767c3e5cb4b510b2ce3f6c4db55c5ce5379e8ea81f46bdfaa8ea",
+        "ledger_offset": 49,
+        "created_templates": [
+          "BondHolding"
+        ],
+        "archived_templates": [
+          "TradeProposal",
+          "BondHolding"
+        ],
+        "notional": "0.0000000000",
+        "currency": "MOCK-CASH",
+        "est_fee_usd": "1.2014400000",
+        "est_cc_burned": "17.5356861371"
+      }
+    ]
+  },
+  {
+    "case": "F5",
+    "description": "BankB sends the happy-path approval again with the same Idempotency-Key and gets the stored answer with replayed true. Reusing the key for a rejection gets 409. Neither request reaches Canton, so the trade has one APPROVE command.",
+    "trades": [
+      {
+        "trade_id": "sample-happy",
+        "seller": "BankA",
+        "buyer": "BankB",
+        "bond_instrument": "MOCK-BOND",
+        "bond_issuer": "BondIssuer",
+        "quantity": "100.0000000000",
+        "cash_instrument": "MOCK-CASH",
+        "cash_issuer": "CashIssuer",
+        "price": "500.0000000000",
+        "status": "SETTLED",
+        "proposal_cid": "00fadd19d2e1b9723b8a7f0be6570e73133a27d5664c584950b7529f4eac27afebca1212205671f31a5291aa506e3ece5e65ce15653412458562b4256ccfb0bf9bf4e35869",
+        "settle_update_id": "12202792582b06f997ed02146faec8d682f2b2669627c7a6e12706f1b1e1037924dd",
+        "settled_at": "2026-12-30T17:42:35.093177Z",
+        "created_at": "2026-12-30T17:42:34.999947Z",
+        "updated_at": "2026-12-30T17:42:35.942394Z"
+      }
+    ],
+    "timeline": [
+      {
+        "at": "2026-12-30T17:42:35.942394Z",
+        "trade_id": "sample-happy",
+        "party": "BankB",
+        "action": "APPROVE",
+        "http_status": 200,
+        "outcome": "OK",
+        "status": "SETTLED",
+        "idempotency_key": "sample-happy-approve",
+        "replayed": false,
+        "command_id": "fastapi-2345a04bca0407b4bc83b64b6d3685f39d771f0a3f92869ae83b51188b0555d7",
+        "message": null
+      },
+      {
+        "at": "2026-12-30T17:42:35.977110Z",
+        "trade_id": "sample-happy",
+        "party": "BankB",
+        "action": "APPROVE",
+        "http_status": 200,
+        "outcome": "OK",
+        "status": "SETTLED",
+        "idempotency_key": "sample-happy-approve",
+        "replayed": true,
+        "command_id": null,
+        "message": null
+      },
+      {
+        "at": "2026-12-30T17:42:36.002223Z",
+        "trade_id": "sample-happy",
+        "party": "BankB",
+        "action": "REJECT",
+        "http_status": 409,
+        "outcome": "E_DUPLICATE_REQUEST",
+        "status": "SETTLED",
+        "idempotency_key": "sample-happy-approve",
+        "replayed": false,
+        "command_id": null,
+        "message": "This Idempotency-Key was already used for a different request."
+      }
+    ],
+    "transaction_log": [
+      {
+        "step": "APPROVE",
+        "acting_party": "BankB",
+        "outcome": "COMMITTED",
+        "error_code": null,
+        "command_id": "fastapi-2345a04bca0407b4bc83b64b6d3685f39d771f0a3f92869ae83b51188b0555d7",
+        "update_id": "12202792582b06f997ed02146faec8d682f2b2669627c7a6e12706f1b1e1037924dd",
+        "ledger_offset": 61,
+        "created_templates": [
+          "CashHolding",
+          "BondHolding"
+        ],
+        "archived_templates": [
+          "TradeProposal",
+          "CashHolding",
+          "BondHolding"
+        ],
+        "notional": "500.0000000000",
+        "currency": "MOCK-CASH",
+        "est_fee_usd": "1.2019200000",
+        "est_cc_burned": "17.5426920046"
+      }
+    ]
+  },
+  {
+    "case": "F6",
+    "description": "BankA proposes a second trade with the bonds the first one reserved, and the API refuses it with E_WRONG_ASSET before submitting. BankA then withdraws the first proposal.",
+    "trades": [
+      {
+        "trade_id": "sample-f6",
+        "seller": "BankA",
+        "buyer": "BankB",
+        "bond_instrument": "MOCK-BOND",
+        "bond_issuer": "BondIssuer",
+        "quantity": "100.0000000000",
+        "cash_instrument": "MOCK-CASH",
+        "cash_issuer": "CashIssuer",
+        "price": "500.0000000000",
+        "status": "WITHDRAWN",
+        "proposal_cid": "0049419f9fd6a3b6494648eeae3eaddbd6a5a6f4395e36779f6be3e8bf8bf116d9ca12122094ad6eda9cb4f95768c52d081c9bb5596d787242daa1a30c3361893d10aa7c36",
+        "settle_update_id": null,
+        "settled_at": null,
+        "created_at": "2026-12-30T17:42:33.154460Z",
+        "updated_at": "2026-12-30T17:42:34.105295Z"
+      }
+    ],
+    "timeline": [
+      {
+        "at": "2026-12-30T17:42:33.154460Z",
+        "trade_id": "sample-f6",
+        "party": "BankA",
+        "action": "PROPOSE",
+        "http_status": 200,
+        "outcome": "OK",
+        "status": "PENDING_APPROVAL",
+        "idempotency_key": "sample-f6-propose",
+        "replayed": false,
+        "command_id": "fastapi-af1990e3ec979a3aaaeba83a5311d9060a79820b5b153866d4661aadacb6a470",
+        "message": null
+      },
+      {
+        "at": "2026-12-30T17:42:33.257007Z",
+        "trade_id": "sample-f6-second",
+        "party": "BankA",
+        "action": "PROPOSE",
+        "http_status": 422,
+        "outcome": "E_WRONG_ASSET",
+        "status": null,
+        "idempotency_key": "sample-f6-second-propose",
+        "replayed": false,
+        "command_id": null,
+        "message": "No unlocked bond holding matches the requested amount and instrument."
+      },
+      {
+        "at": "2026-12-30T17:42:34.105295Z",
+        "trade_id": "sample-f6",
+        "party": "BankA",
+        "action": "WITHDRAW",
+        "http_status": 200,
+        "outcome": "OK",
+        "status": "WITHDRAWN",
+        "idempotency_key": "sample-f6-withdraw",
+        "replayed": false,
+        "command_id": "fastapi-8a6b24a4be79fe3595a5dabdc4d84fbfc5cdb365529c79f44d571863734d0bff",
+        "message": null
+      }
+    ],
+    "transaction_log": [
+      {
+        "step": "PROPOSE",
+        "acting_party": "BankA",
+        "outcome": "COMMITTED",
+        "error_code": null,
+        "command_id": "fastapi-af1990e3ec979a3aaaeba83a5311d9060a79820b5b153866d4661aadacb6a470",
+        "update_id": "1220d77e4c7f5d5b024d524d23e04ae3d4e2769337b6f6f7f1063a96fbc6b90f029a",
+        "ledger_offset": 52,
+        "created_templates": [
+          "BondHolding",
+          "TradeProposal"
+        ],
+        "archived_templates": [
+          "BondHolding"
+        ],
+        "notional": "0.0000000000",
+        "currency": "MOCK-CASH",
+        "est_fee_usd": "1.2014400000",
+        "est_cc_burned": "17.5356861371"
+      },
+      {
+        "step": "WITHDRAW",
+        "acting_party": "BankA",
+        "outcome": "COMMITTED",
+        "error_code": null,
+        "command_id": "fastapi-8a6b24a4be79fe3595a5dabdc4d84fbfc5cdb365529c79f44d571863734d0bff",
+        "update_id": "1220ce5e8059dd8b65103ebce36613aea648e02fab4b072a63522e6ad037a59cf3ec",
+        "ledger_offset": 55,
+        "created_templates": [
+          "BondHolding"
+        ],
+        "archived_templates": [
+          "TradeProposal",
+          "BondHolding"
+        ],
+        "notional": "0.0000000000",
+        "currency": "MOCK-CASH",
+        "est_fee_usd": "1.2014400000",
+        "est_cc_burned": "17.5356861371"
+      }
+    ]
+  }
+]
