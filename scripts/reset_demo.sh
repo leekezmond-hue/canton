@@ -10,8 +10,9 @@ set -euo pipefail
 # until it restarts, and the backend reads trades from the ledger history, so
 # only a restart clears old trades. The script therefore refuses a sandbox that
 # has already been set up instead of issuing a second set of holdings. It then
-# empties the PostgreSQL tables, if the docker compose database is running, and
-# runs scripts/setup_canton.sh.
+# empties the PostgreSQL tables, if the docker compose database is running,
+# runs scripts/setup_canton.sh, and makes new bearer tokens with
+# scripts/setup_demo_auth.py, because the restart gave the parties new ids.
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 api_url="${CANTON_JSON_API_URL:-http://127.0.0.1:7575}"
@@ -62,4 +63,24 @@ else
 fi
 
 CANTON_SETUP_CASH="$cash_quantity" bash scripts/setup_canton.sh
+
+# Tokens made before the restart name the old party ids, which no longer belong
+# to a bank, so make new ones. setup_demo_auth.py needs only the standard
+# library, so the first working Python 3 will do, and --force replaces the old
+# credentials file. Set PYTHON to choose the interpreter.
+python_bin=""
+for candidate in "${PYTHON:-}" backend/.venv/bin/python backend/.venv/Scripts/python.exe python3 python; do
+  if [[ -n "$candidate" ]] && "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1; then
+    python_bin="$candidate"
+    break
+  fi
+done
+if [[ -z "$python_bin" ]] || ! "$python_bin" scripts/setup_demo_auth.py --force; then
+  cat >&2 <<EOF
+The ledger and the database are reset, but no new bearer tokens were made.
+Make them with: python3 scripts/setup_demo_auth.py --force
+EOF
+  exit 1
+fi
 echo "Reset done ($scenario): BankA 100 MOCK-BOND, BankB ${cash_quantity%.0} MOCK-CASH."
+echo "Enter one of the new tokens above in the dashboard."
