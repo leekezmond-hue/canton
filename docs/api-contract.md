@@ -41,9 +41,10 @@ it should not call the Ledger API directly.
 The current FastAPI integration implements the canonical `/api/holdings` and
 `/api/trades` routes against the local ledger. The former `/holdings` and
 `/settlements` routes remain temporary backward-compatible aliases and are
-hidden from generated OpenAPI. When `DATABASE_URL` is set, state-changing
-requests are recorded in PostgreSQL (#43). Production authentication remains
-future-facing.
+hidden from generated OpenAPI. Bearer authentication is implemented for the
+live API; production identity-provider integration remains future-facing.
+When `DATABASE_URL` is set, state-changing requests are recorded in PostgreSQL
+and PostgreSQL is authoritative for idempotency.
 
 There are two local sandbox roles:
 
@@ -54,22 +55,34 @@ There are two local sandbox roles:
 
 The integration suite requires an explicit non-`7575` URL and
 `CANTON_INTEGRATION_ISOLATED=1`; it allocates unique parties and trade IDs in
-the disposable sandbox. The regular sandbox must not be used for those tests.
+the disposable sandbox. When `TEST_DATABASE_URL` is set, the fixture applies
+migrations `001`–`005` in an isolated schema and binds that schema to the
+API's `DATABASE_URL`. Without it, standalone scenario tests require the
+explicit development-only `CANTON_MEMORY_IDEMPOTENCY_FALLBACK=true` setting.
+The regular sandbox must not be used for those tests.
 
 ## Authentication and common headers
 
 ### Current behavior
 
-The implemented FastAPI routes do not yet have bearer-token authentication.
-For local development they use the explicit `X-Dev-Party: BankA` or
-`X-Dev-Party: BankB` header, resolved through the state file written by
-`scripts/setup_canton.sh`. This is a test selector, not production security.
-The seller is derived from this selected party, not from the request body.
+The implemented FastAPI routes use opaque bearer tokens. The external
+credentials file contains only SHA-256 token hashes, exact Canton party IDs and
+expiry timestamps. `scripts/setup_demo_auth.py` generates the file and prints
+the plaintext tokens once for the local operator.
+
+The seller and Canton `actAs` party are derived from the authenticated token,
+never from the request body. Missing, invalid and expired tokens return
+`401 E_UNAUTHORIZED`.
+
+The legacy `X-Dev-Party` header is an explicit local bypass only when
+`CANTON_DEV_MODE=true`, whose default is `false`. With a bearer token, a
+matching header may be present but a conflicting header returns
+`401 E_UNAUTHORIZED` and cannot override the token identity.
 
 The React mock also does not authenticate. Its `bank` value is an in-memory
 fixture selection, not an access-control decision.
 
-### Planned behavior
+### Design baseline and remaining limitations
 
 The MVP authentication design from `AGENTS.md` is:
 
@@ -77,8 +90,8 @@ The MVP authentication design from `AGENTS.md` is:
 Authorization: Bearer <demo-token>
 ```
 
-The backend maps the token to a Daml party. It must take the seller from that
-mapping rather than trusting a seller supplied by the client. The intended
+The backend maps the token to a Daml party and takes the seller from that
+mapping rather than trusting a seller supplied by the client. The implemented
 permissions are:
 
 | Operation | Authenticated party |
@@ -95,9 +108,18 @@ Every planned state-changing request also carries:
 Idempotency-Key: <unique-request-key>
 ```
 
-The current backend hashes the key into the Canton `commandId` and stores a
-process-local replay record. Persistent idempotency in PostgreSQL and bearer
-authentication are still planned.
+The backend reserves each state-changing request in PostgreSQL before sending a
+Canton command. The row stores the authenticated party, operation, SHA-256
+request fingerprint, deterministic command ID and processing state. The states
+are `PROCESSING`, `COMPLETED`, `FAILED` and `UNCERTAIN`.
+
+Identical completed retries return the stored response with `replayed: true`.
+Conflicting reuse returns `409 E_DUPLICATE_REQUEST`; a concurrent retry returns
+`409 E_REQUEST_IN_PROGRESS`. A timeout or lost response is stored as
+`UNCERTAIN`. Retrying then performs bounded command/update reconciliation and
+does not submit a new command merely because an update query did not find the
+command. Bearer authentication is implemented for the live API; token
+revocation and a production identity provider remain out of scope.
 
 For the implemented routes, `Idempotency-Key` is required on
 `POST /api/trades` and both action routes. A missing or overlong key returns
@@ -105,17 +127,20 @@ For the implemented routes, `Idempotency-Key` is required on
 request replays the stored result; action responses and replayed proposal
 responses set `replayed` to `true`.
 Reusing it for a different action or body returns `409 E_DUPLICATE_REQUEST`.
-The record is lost when the FastAPI process restarts.
+If another worker currently owns the reservation, the response is
+`409 E_REQUEST_IN_PROGRESS`; retry the same operation with the same key.
+PostgreSQL preserves completed and uncertain records across FastAPI restarts.
 
 The current header requirements are:
 
-| Route | `X-Dev-Party` | `Idempotency-Key` |
-| --- | --- | --- |
-| `GET /health` | Not required | Not required |
-| `GET /api/holdings`, `GET /api/trades*` | Required | Not required |
-| `POST /api/trades` | Required; becomes the seller | Required |
-| `POST /api/trades/{id}/approve` | Required; must be the buyer | Required |
-| `POST /api/trades/{id}/reject` | Required; must be the buyer | Required |
+| Route | `Authorization` | `X-Dev-Party` | `Idempotency-Key` |
+| --- | --- | --- | --- |
+| `GET /health` | Not required | Ignored | Not required |
+| `GET /api/holdings`, `GET /api/trades*` | Required | Local bypass only | Not required |
+| `POST /api/trades` | Required; becomes the seller | Local bypass only | Required |
+| `POST /api/trades/{id}/approve` | Required; must be the buyer | Local bypass only | Required |
+| `POST /api/trades/{id}/reject` | Required; must be the buyer | Local bypass only | Required |
+| `POST /api/trades/{id}/withdraw` | Required; must be the seller | Local bypass only | Required |
 
 The former `/holdings` and `/settlements*` paths accept the same headers and
 body shapes as compatibility aliases. New clients should use `/api/*`.
@@ -211,14 +236,15 @@ Response `200 OK`:
 
 ### `GET /api/holdings` — Implemented, local Canton
 
-Requires `X-Dev-Party`. It queries party-filtered active contracts, then keeps
+Requires a bearer token. It queries party-filtered active contracts, then keeps
 only `BondHolding` and `CashHolding` contracts whose Daml `owner` exactly
-matches the selected party's full ledger party ID. Observer visibility alone
-does not make a contract an owned holding. Amounts are serialized as strings.
+matches the authenticated party's full ledger party ID. Observer visibility
+alone does not make a contract an owned holding. Amounts are serialized as
+strings.
 
 ```http
 GET /api/holdings
-X-Dev-Party: BankA
+Authorization: Bearer <BankA-token>
 ```
 
 Example response:
@@ -275,7 +301,7 @@ Request:
 ```http
 POST /api/trades
 Content-Type: application/json
-X-Dev-Party: BankA
+Authorization: Bearer <BankA-token>
 Idempotency-Key: propose-demo-001
 ```
 
@@ -305,7 +331,7 @@ Response `200 OK`:
 }
 ```
 
-The seller is derived from `X-Dev-Party`. The backend selects an unlocked bond
+The seller is derived from the bearer token. The backend selects an unlocked bond
 holding matching the requested full quantity and determines the buyer's cash
 issuer from visible cash holdings unless `cashIssuer` is supplied.
 
@@ -339,27 +365,28 @@ requests are recorded, it is kept in the request's `audit_events` row.
 The response uses the same action-result shape with `status: "REJECTED"`.
 
 Both action routes return `200 OK` only after the corresponding Canton
-transaction is confirmed. They require `X-Dev-Party` and `Idempotency-Key`.
+transaction is confirmed. They require `Authorization: Bearer <token>` and
+`Idempotency-Key`.
 The approve and reject actions are buyer-only; the seller cannot approve or
 reject through the backend.
 
 ## Endpoint status
 
 The table separates implemented canonical routes from the remaining planned
-routes. Implemented routes currently use the development-only `X-Dev-Party`
-header; bearer authentication remains planned.
+routes. Implemented routes use bearer authentication; the development-only
+`X-Dev-Party` bypass is disabled by default.
 
 | Method and path | Intended caller | Intended effect | Status |
 | --- | --- | --- | --- |
 | `POST /api/setup` | development operator | Allocate parties and issue mock starting holdings | Planned; dev-only |
-| `GET /api/me` | authenticated bank | Return the party represented by the bearer token | Planned |
-| `GET /api/holdings` | development-selected bank | Read owned active bond and cash holdings from Canton | Implemented; bearer auth planned |
-| `POST /api/trades` | development-selected seller | Exercise `BondHolding.ProposeTrade` | Implemented; bearer auth planned |
-| `GET /api/trades?status=...` | development-selected party | List visible trades, optionally filtered by status | Implemented; bearer auth planned |
-| `GET /api/trades/{id}` | development-selected party | Read one trade | Implemented; bearer auth planned |
-| `POST /api/trades/{id}/approve` | development-selected buyer | Exercise `TradeProposal.Accept` atomically | Implemented; compact result only |
-| `POST /api/trades/{id}/reject` | development-selected buyer | Exercise `TradeProposal.Reject` | Implemented |
-| `POST /api/trades/{id}/withdraw` | authenticated seller | Exercise `TradeProposal.Withdraw` | Planned |
+| `GET /api/me` | authenticated bank | Return the party represented by the bearer token | Implemented |
+| `GET /api/holdings` | authenticated bank | Read owned active bond and cash holdings from Canton | Implemented |
+| `POST /api/trades` | authenticated seller | Exercise `BondHolding.ProposeTrade` | Implemented |
+| `GET /api/trades?status=...` | authenticated party | List visible trades, optionally filtered by status | Implemented |
+| `GET /api/trades/{id}` | authenticated party | Read one trade | Implemented |
+| `POST /api/trades/{id}/approve` | authenticated buyer | Exercise `TradeProposal.Accept` atomically | Implemented; compact result only |
+| `POST /api/trades/{id}/reject` | authenticated buyer | Exercise `TradeProposal.Reject` | Implemented |
+| `POST /api/trades/{id}/withdraw` | authenticated seller | Exercise `TradeProposal.Withdraw` | Implemented |
 | `GET /api/audit` | dev/research or agreed authorised caller | Read application audit events | Planned |
 | `GET /api/logs?format=json\|csv` | dev/research | Read or export transaction logs | Planned |
 | `GET /api/metrics/fees` | dev/research | Read estimated fee metrics | Planned |
@@ -369,11 +396,11 @@ they are marked implemented.
 
 ## Candidate JSON shapes and remaining planned fields
 
-The canonical trade and holdings routes now exist, with the development header
-and the models described above. The setup, bearer-authentication, audit, fee
-and full settlement-result portions remain **candidate wire schemas**. They
-require further implementation and agreement before being treated as a
-production contract.
+The canonical trade, holdings and bearer-authenticated identity routes now
+exist with the models described above. Setup, audit, fee and full
+settlement-result portions remain **candidate wire schemas**. They require
+further implementation and agreement before being treated as a production
+contract.
 
 ### Development setup — planned
 
@@ -407,7 +434,7 @@ response for the authenticated bank is:
 
 ```http
 GET /api/holdings
-X-Dev-Party: BankA
+Authorization: Bearer <BankA-token>
 ```
 
 ```json
@@ -434,8 +461,8 @@ X-Dev-Party: BankA
 The contract ID and values above are examples only. The current implementation
 queries active `BondHolding` and `CashHolding` contracts through
 `POST /v2/state/active-contracts`, then filters the returned arguments by
-`owner == the selected development party`. Bearer-token authentication is the
-planned replacement for `X-Dev-Party`.
+`owner == the authenticated party`. The development header is only an
+explicitly enabled local bypass.
 
 The team must decide whether to keep the frontend-friendly `amount` field or
 expose Daml's more precise names (`quantity` for bonds and `amount` for cash).
@@ -444,15 +471,14 @@ trade ID that caused a bond to be locked.
 
 ### Propose a trade — implemented compatibility shape
 
-In the planned bearer-authenticated form, the seller is taken from the bearer
-token and is never trusted from the request body. The current local
-implementation derives the seller from `X-Dev-Party` instead.
+The seller is taken from the bearer token and is never trusted from the request
+body. `X-Dev-Party` can only be used when the explicit local bypass is enabled.
 
 The canonical route accepts the official separate-leg request shape:
 
 ```http
 POST /api/trades
-X-Dev-Party: BankA
+Authorization: Bearer <BankA-token>
 Idempotency-Key: propose-2026-12-001
 Content-Type: application/json
 ```
@@ -511,7 +537,7 @@ The frontend handoff currently suggests sending the cash holding ID:
 
 ```http
 POST /api/trades/TRADE-2026-12-001/approve
-X-Dev-Party: BankB
+Authorization: Bearer <BankB-token>
 Idempotency-Key: approve-2026-12-001
 Content-Type: application/json
 ```
@@ -555,7 +581,7 @@ metadata, not a Daml argument.
 
 ```http
 POST /api/trades/TRADE-2026-12-001/reject
-X-Dev-Party: BankB
+Authorization: Bearer <BankB-token>
 Idempotency-Key: reject-2026-12-001
 Content-Type: application/json
 ```
@@ -578,7 +604,7 @@ Success response candidate:
 The Daml rejection consumes the proposal and unlocks the original bond. It
 does not transfer cash or bonds.
 
-### Withdraw a trade — planned
+### Withdraw a trade — implemented
 
 ```http
 POST /api/trades/TRADE-2026-12-001/withdraw
@@ -587,8 +613,21 @@ Idempotency-Key: withdraw-2026-12-001
 Content-Type: application/json
 ```
 
-The request body is currently expected to be empty. The success response would
-use the same candidate action-result shape with status `WITHDRAWN`.
+The request body is empty. The success response uses the same action-result
+shape as approval and rejection:
+
+```json
+{
+  "ok": true,
+  "tradeId": "TRADE-2026-12-001",
+  "status": "WITHDRAWN",
+  "replayed": false
+}
+```
+
+Only the authenticated seller may withdraw a `PENDING_APPROVAL` trade. The
+proposal is consumed, the reserved bond is replaced with an unlocked seller
+holding, and no cash is transferred. Closed trades return `409 E_TRADE_NOT_PENDING`.
 
 ### Error envelope — implemented runtime behavior
 
@@ -610,6 +649,7 @@ Custom application and ledger errors use this envelope:
 | `E_WRONG_ASSET` | 422 | Instrument or issuer does not match |
 | `E_ASSET_LOCKED` | 409 | A holding is already reserved |
 | `E_DUPLICATE_REQUEST` | 400 or 409 | Missing/overlong key (`400`) or conflicting key reuse (`409`) |
+| `E_REQUEST_IN_PROGRESS` | 409 | An identical request is currently owned by another worker; retry the same key |
 | `E_TRADE_NOT_PENDING` | 404 or 409 | Trade not found (`404`) or already closed/inactive (`409`) |
 | `E_UNAUTHORIZED` | 401, 403 or 422 | Missing development party (`401`), wrong actor/party (`403`), or unknown request party (`422`) |
 | `E_LEDGER_ERROR` | 502 | Canton could not complete the command or could not be reached |
@@ -685,10 +725,10 @@ dpm test
 backend/.venv/bin/pytest -q
 ```
 
-The latest recorded Daml Script result was `11 passed`. The latest local
-backend unit/client result was `18 passed, 5 deselected` when the integration
-marker was explicitly excluded. Running the full backend command without the
-integration environment skips the five guarded integration tests.
+The latest Phase 4 verification recorded `11 passed` Daml Script tests,
+`85 passed, 49 deselected` backend unit tests, `33 passed, 11 skipped`
+PostgreSQL-marked tests, `91 passed` frontend tests, and passing TypeScript,
+lint and production-build checks.
 
 The isolated integration run used a separate Canton sandbox on ports 7576 and
 6866:
@@ -702,12 +742,19 @@ CANTON_TEST_USER_ID=canton-integration-tests \
 backend/.venv/bin/pytest -q -m integration backend/tests/test_canton_integration.py
 ```
 
-The latest reported isolated integration run passed all five tests against the
-disposable sandbox on port `7576`. The tests used the canonical `/api/*`
-routes and nested `bondLeg`/`cashLeg` request schema. They covered proposal and
-atomic approval, insufficient cash, rejection and bond unlocking, and observer
-visibility versus ownership filtering. The run's duration was not recorded in
-this review; the regular sandbox on port 7575 was not used.
+The latest isolated cleanup run passed all six integration tests in `27.93s`
+against the disposable sandbox on port `7576`: the five scenario tests plus
+the bearer-authenticated test. The tests used the canonical `/api/*` routes
+and nested `bondLeg`/`cashLeg` request schema. They covered proposal and atomic
+approval, insufficient cash, rejection and bond unlocking, observer visibility
+versus ownership filtering, and authenticated party-to-`actAs` mapping. The
+regular sandbox on port `7575` was not used.
+
+The bearer test creates opaque random tokens in a temporary credentials file,
+stores only SHA-256 hashes, verifies exact BankA mapping and invalid-token
+rejection, rejects BankA approval of a BankB-controlled trade, and checks the
+recorded acting parties for the Canton commands. It never prints or commits a
+plaintext token.
 
 ## Backend and frontend comparison
 
@@ -718,12 +765,12 @@ this review; the regular sandbox on port 7575 was not used.
 | Base route | Live canonical `/api/holdings` and `/api/trades` routes; legacy aliases remain | Mock mapping uses the same `/api/*` convention | Frontend can target the canonical paths |
 | Propose request | Official nested `bondLeg`/`cashLeg` shape plus flat compatibility fields | Form sends nested legs with string amounts and selected `bondHoldingId`; quantity is the whole holding | Shape aligned; the HTTP adapter and party-ID mapping remain #41 |
 | Propose response status | `PENDING_APPROVAL` from Canton-derived state | `PENDING_APPROVAL` | Status now matches |
-| Seller identity | Derived from `X-Dev-Party` in local mode | Form uses selected bank; request body omits seller | Map selected bank to development identity for #41; bearer auth remains #50 |
+| Seller identity | Derived from the bearer token; `X-Dev-Party` is an explicit local bypass | Form uses authenticated bank; request body omits seller | API mode derives identity from `/api/me`; mock mode keeps its selected bank |
 | Holdings | Returns `contractId`, `instrument`, `issuer`, `owner`, `amount`, `locked` from Canton, filtered by Daml owner | `Holding` now includes `owner`; fixtures, view filtering and proposal validation use it | Mock owners are aliases; full Daml IDs still need mapping in #41 |
 | Trade identifier | `tradeId` and opaque `proposalId` returned | `tradeId` and `proposalId` expected by the mock | Compatible for the canonical route |
-| Approve/reject/withdraw | Approve and reject are live; withdraw is not implemented | Mock supports all three actions | Add withdraw before replacing the mock; audit rows are written when `DATABASE_URL` is set |
-| Authentication | Local `X-Dev-Party`; no bearer auth | Mock has a selected `Bank` value | Both are development-only; neither is production authentication |
-| Idempotency | `Idempotency-Key` maps to a Canton command ID and process-local replay record | Mock uses `requestId` and replay behavior | Map `requestId` to the header; persist records in PostgreSQL later |
+| Approve/reject/withdraw | All three are live; withdrawal is seller-only | Mock supports all three actions | Compatible; audit rows are written when `DATABASE_URL` is set |
+| Authentication | Opaque bearer token; optional explicit local bypass | Mock has a selected `Bank` value | API mode is authenticated; mock mode remains a local fixture |
+| Idempotency | PostgreSQL reservation and result states; memory is allowed only with explicit local fallback configuration | Mock uses `requestId` and replay behavior | Map `requestId` to the header; in-progress and uncertain responses are retryable |
 
 ### Existing frontend types/mock versus Daml
 

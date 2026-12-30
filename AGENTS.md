@@ -52,11 +52,11 @@ The build plan was written before the code. Where the two differ, the team follo
 | Holding signatories | Issuer and owner | Issuer only; the owner is an observer and controls the owner choices |
 | Transfer choices | One `SettleTransfer` on each holding | `BondHolding.SettleBondTransfer` and `CashHolding.SettleCashTransfer` |
 | Settlement record | `Accept` creates a `SettlementRecord` | No `SettlementRecord` template; the settlement time is the `Accept` transaction's `effectiveAt` |
-| Identity | A bearer token per bank | The `X-Dev-Party: BankA` or `BankB` header in development mode; bearer tokens are planned (#50) |
+| Identity | A bearer token per bank | Opaque bearer tokens map to BankA/BankB; `X-Dev-Party` is an explicitly enabled local bypass |
 | F2 through the API | `Accept` fails on the ledger | The backend finds no cash holding large enough and returns `E_INSUFFICIENT_FUNDS` (422) without submitting anything |
 | F6 through the API | `ProposeTrade` fails with `E_ASSET_LOCKED` (409) | The backend skips locked holdings and returns `E_WRONG_ASSET` (422) without submitting anything |
 | HTTP statuses | One status per error code | Some codes have more than one status (see the table under Backend API) |
-| Idempotency | An `idempotency_keys` table keyed by the key | Records kept in memory and lost on restart. The table exists (#31), keyed by party and key as the code does; #51 switches the backend to it |
+| Idempotency | An `idempotency_keys` table keyed by the key | PostgreSQL-backed reservations and replay results with `PROCESSING`, `COMPLETED`, `FAILED` and `UNCERTAIN` states; memory is an explicit local-only fallback |
 
 ## Settlement scenario
 
@@ -77,12 +77,12 @@ Starting balances: happy path is BankA 100 BOND and BankB 500 CASH. In the F2 va
 | --- | --- | --- | --- | --- |
 | F1 | BankB rejects | Proposal archived, bonds unlocked; `REJECTED` | None | Works |
 | F2 | BankB has only 400 CASH | Nothing moves; trade stays `PENDING_APPROVAL` | `E_INSUFFICIENT_FUNDS` (422) | Works. The API refuses before submitting. The ledger rollback is shown by the Daml Script test, or through the API when the request names a `cashHoldingId` that is too small |
-| F3 | BankA withdraws before approval | Proposal archived, bonds unlocked; `WITHDRAWN` | None | The Daml `Withdraw` choice exists; there is no API route yet |
+| F3 | BankA withdraws before approval | Proposal archived, bonds unlocked; `WITHDRAWN` | None | Works through the seller-only API route and the Daml choice |
 | F4 | BankA tries to approve as BankB | Refused by the backend; the Daml controller check would also reject it | `E_UNAUTHORIZED` (403) | Works |
 | F5 | Approve request sent twice with the same key | Stored result returned with `replayed: true`; no second settlement | `E_DUPLICATE_REQUEST` (409) only when the key is reused for a different request | Works, but records are in memory |
 | F6 | Reserved bonds used in a second proposal | Proposal refused | `E_WRONG_ASSET` (422) through the API; `E_ASSET_LOCKED` inside Daml | Works. The API refuses before submitting |
 
-Also demonstrated: **transaction privacy** (a bank that isn't party to the trade sees none of its contracts) and the **audit trail**: every state-changing request is recorded in `audit_events` when `DATABASE_URL` is set (#43). `backend/tests/test_canton_recording.py` checks the rows each case records against a real sandbox (#44 and #45); F3 is not covered because it has no API route yet.
+Also demonstrated: **transaction privacy** (a bank that isn't party to the trade sees none of its contracts) and the **audit trail**: every state-changing request is recorded in `audit_events` when `DATABASE_URL` is set (#43). `backend/tests/test_canton_recording.py` checks the rows each case records against a real sandbox (#44 and #45), including seller withdrawal.
 
 Statuses: `PENDING_APPROVAL` → `SETTLED` | `REJECTED` | `WITHDRAWN`. They are backend values, not Daml fields: the backend derives them from the ledger history of each `TradeProposal`. A failed approval is logged as an attempt and leaves the trade `PENDING_APPROVAL`.
 
@@ -112,9 +112,9 @@ React dashboard --HTTP--> FastAPI --JSON Ledger API v2--> Canton sandbox (partic
 
 - **Canton is the source of truth for holdings.** PostgreSQL holds trades, `audit_events`, `idempotency_keys` and `transaction_log`, never balances.
 - **Trade reads come from the ledger.** On each trade read the backend scans the party's update history (`POST /v2/updates`) and maps `Accept`, `Reject` and `Withdraw` to `SETTLED`, `REJECTED` and `WITHDRAWN`. This is fine for the demo; a production service would follow the stream and keep a cursor.
-- **Identity:** in development mode the `X-Dev-Party` header names the bank, and the backend resolves it to a party through the state file that `scripts/setup_canton.sh` writes (`CANTON_STATE_FILE`, by default in the system temp folder). The seller is always taken from the header, never from the request body. Bearer tokens (#50) will replace the header under the same rule.
+- **Identity:** live requests use opaque bearer tokens whose hashes, expiry timestamps and exact party IDs live outside the repository. `scripts/setup_demo_auth.py` generates them from the Canton state file. The seller and Canton `actAs` are always derived from the authenticated token. `X-Dev-Party` is an explicit local bypass only when `CANTON_DEV_MODE=true` (default false), and cannot override a bearer identity.
 - **On the sandbox the backend can submit as any party,** so backend auth is the real gate. Per-bank Ledger API users are an extension.
-- **Idempotency:** every `POST` needs an `Idempotency-Key`. The Canton `commandId` is `fastapi-` followed by the key's SHA-256 hash. The backend keeps one record per party and key, together with the action and body of the request it answered. An identical retry returns the stored response with `replayed: true`; reusing the key for a different request returns `409 E_DUPLICATE_REQUEST`.
+- **Idempotency:** every state-changing `POST` needs an `Idempotency-Key`. PostgreSQL reserves one row per authenticated party and key before Canton submission, stores the action and SHA-256 request fingerprint, and records `PROCESSING`, `COMPLETED`, `FAILED` or `UNCERTAIN`. The Canton `commandId` is deterministic from party, operation and key. Identical completed retries return `replayed: true`; conflicting reuse returns `409 E_DUPLICATE_REQUEST`; concurrent retries return `409 E_REQUEST_IN_PROGRESS`.
 - **Party identifiers** are full Canton party ids such as `BankA::1220...`. The part before `::` is the name the setup script allocated, and the rest changes whenever the sandbox restarts. API responses use the full id, and the database will store it too.
 
 ## Daml contracts
@@ -143,8 +143,9 @@ Error codes are raised with `assertMsg` and use the exact strings above (`E_INSU
 | `POST /api/trades` | Seller | `ProposeTrade` | Implemented |
 | `POST /api/trades/{id}/approve` | Buyer | `Accept` | Implemented |
 | `POST /api/trades/{id}/reject` | Buyer | `Reject` | Implemented |
-| `POST /api/trades/{id}/withdraw` | Seller | `Withdraw` | Planned |
-| `POST /api/setup`, `GET /api/me` | Dev only / any bank | Setup / read | Planned; use `scripts/setup_canton.sh` for now |
+| `POST /api/trades/{id}/withdraw` | Seller | `Withdraw` | Implemented |
+| `POST /api/setup` | Dev only | Setup | Planned; use `scripts/setup_canton.sh` for now |
+| `GET /api/me` | Authenticated bank | Read identity | Implemented; bearer auth, with explicit local bypass |
 | `GET /api/audit`, `GET /api/logs?format=json\|csv`, `GET /api/metrics/fees` | Dev / research | Reads PostgreSQL | Planned |
 
 The old `/holdings` and `/settlements` paths still work as hidden aliases. New code should use `/api/*`.
@@ -158,7 +159,7 @@ Errors use the body `{"status": "FAILED", "errorCode": "...", "message": "..."}`
 | `E_ASSET_LOCKED` | 409 |
 | `E_DUPLICATE_REQUEST` | 400 (missing or overlong key) or 409 (key reused for a different request) |
 | `E_TRADE_NOT_PENDING` | 404 (trade not found) or 409 (already closed) |
-| `E_UNAUTHORIZED` | 401 (no party header), 403 (wrong party) or 422 (unknown party in the body) |
+| `E_UNAUTHORIZED` | 401 (missing/invalid bearer or conflicting dev header), 403 (wrong party) or 422 (unknown party in the body) |
 | `E_LEDGER_ERROR` | 502 |
 
 **Amounts travel as strings** and are stored as `NUMERIC`, never floats.
@@ -174,7 +175,7 @@ JSON Ledger API v2 endpoints used:
 
 ## Database and logging (Data/Integration)
 
-`db/migrations/` creates `trades`, `audit_events` and `transaction_log` (`001`) and `idempotency_keys` (`002`, #31). `003` stores column comments that match the backend, because merged migrations are never edited, and `004` adds `currency` and `synchronizer_id` to `transaction_log` for the research export. `backend/db_models.py` has a Pydantic model for each table's rows and `backend/db.py` has one function per read or write; each write takes an open connection, so the writes for one ledger result can share a transaction. `backend/transaction_logger.py` builds a `transaction_log` row from the ledger's reply or the returned error code, with the estimate from `backend/fee_model.py` (#30). `backend/export.py` writes `transaction_log` as CSV or JSON for the research note, with short party names (#32). `backend/recording.py` connects the API to them (#43): every `POST` to `/api/trades`, `/approve` or `/reject` writes its `trades`, `transaction_log` and `audit_events` rows in one transaction once its outcome is known. `db/README.md` lists the rows each outcome writes. Idempotency records stay in memory until #51.
+`db/migrations/` creates `trades`, `audit_events` and `transaction_log` (`001`), `idempotency_keys` (`002`) and its processing states and leases (`005`). `003` stores column comments that match the backend, because merged migrations are never edited, and `004` adds `currency` and `synchronizer_id` to `transaction_log` for the research export. `backend/db_models.py` has a Pydantic model for each table's rows and `backend/db.py` has one function per read or write; each write takes an open connection, so the writes for one ledger result can share a transaction. `backend/transaction_logger.py` builds a `transaction_log` row from the ledger's reply or the returned error code, with the estimate from `backend/fee_model.py` (#30). `backend/export.py` writes `transaction_log` as CSV or JSON for the research note, with short party names (#32). `backend/recording.py` connects the API to them (#43): every `POST` to `/api/trades`, `/approve` or `/reject` reserves its key before submission and writes its `trades`, `transaction_log`, `audit_events` and completed idempotency result in one completion transaction once its outcome is known. `db/README.md` lists the rows each outcome writes. Memory fallback is explicit local development only.
 
 - Write a row only after the ledger command's result is known.
 - `transaction_log` has one row per command submitted to the ledger, committed or rejected. A request the backend refuses before submitting (F2 and F6 through the API, F4, F5) sends nothing to the network, so it gets an `audit_events` row only, with no `transaction_log` row and no fee.

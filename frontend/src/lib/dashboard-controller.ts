@@ -43,7 +43,7 @@ export function createDashboardController(api: DashboardApi, initialBank: Bank =
         publish({ pendingRequest: false, notice: `${found.tradeId}: ${found.status.toLowerCase().replaceAll('_', ' ')} confirmed by refresh.` })
       }
     }
-    publish({ data: { ...data, lastError: rememberedError }, updatedAt: now(), loadError: null, loading: false, refreshing: false })
+    publish({ bank: data.bank, data: { ...data, lastError: rememberedError }, updatedAt: now(), loadError: null, loading: false, refreshing: false })
   }
 
   async function refresh(background = false) {
@@ -139,6 +139,17 @@ export function createDashboardController(api: DashboardApi, initialBank: Bank =
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
     start() { active = true; return refresh() },
     stop() { active = false; abandonRead(); write?.abort(); write = null },
+    logout() {
+      active = false
+      abandonRead()
+      write?.abort()
+      write = null
+      pending = null
+      selectedId = undefined
+      lastError = null
+      publish({ data: null, loading: false, refreshing: false, busy: false, pendingRequest: false,
+        updatedAt: null, loadError: null, notice: null })
+    },
     refresh,
     selectBank(bank: Bank) {
       if (state.busy || pending || bank === state.bank) return

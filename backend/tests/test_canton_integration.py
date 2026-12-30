@@ -8,7 +8,12 @@ both ``CANTON_INTEGRATION_ISOLATED=1`` and ``CANTON_TEST_JSON_API_URL``.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
 import os
+from pathlib import Path
+import secrets
 from typing import Any
 from uuid import uuid4
 
@@ -18,6 +23,7 @@ from fastapi.testclient import TestClient
 
 from backend import main
 from backend.canton_client import CantonClient
+from backend.db import list_transaction_log
 
 
 @dataclass(frozen=True)
@@ -30,12 +36,24 @@ class Parties:
 
 class IntegrationSettings:
     package_name = "canton-settlement"
-    dev_mode = True
 
-    def __init__(self, api_url: str, package_id: str, user_id: str, parties: Parties) -> None:
+    def __init__(
+        self,
+        api_url: str,
+        package_id: str,
+        user_id: str,
+        parties: Parties,
+        *,
+        dev_mode: bool = True,
+        memory_idempotency_fallback: bool = False,
+        credentials_file: Path | None = None,
+    ) -> None:
         self.api_url = api_url
         self.package_id = package_id
         self.user_id = user_id
+        self.dev_mode = dev_mode
+        self.memory_idempotency_fallback = memory_idempotency_fallback
+        self.credentials_file = credentials_file
         self.parties = {
             "BankA": parties.bank_a,
             "BankB": parties.bank_b,
@@ -58,6 +76,11 @@ class IntegrationContext:
     api: TestClient
     ledger: CantonClient
     parties: Parties
+    tokens: dict[str, str] | None = None
+
+
+def _enabled(name: str) -> bool:
+    return os.getenv(name, "false").lower() in {"1", "true", "yes"}
 
 
 def _configuration() -> tuple[str, str, str]:
@@ -75,6 +98,11 @@ def _configuration() -> tuple[str, str, str]:
     package_id = os.getenv("CANTON_TEST_PACKAGE_ID")
     if not package_id:
         pytest.fail("CANTON_TEST_PACKAGE_ID must identify the DAR loaded into the disposable sandbox")
+    if not os.getenv("TEST_DATABASE_URL") and not _enabled("CANTON_MEMORY_IDEMPOTENCY_FALLBACK"):
+        pytest.fail(
+            "set TEST_DATABASE_URL for isolated PostgreSQL idempotency, or explicitly set "
+            "CANTON_MEMORY_IDEMPOTENCY_FALLBACK=true for database-free local Canton tests"
+        )
     user_id = os.getenv("CANTON_TEST_USER_ID", "canton-integration-tests")
     return api_url, package_id, user_id
 
@@ -88,7 +116,7 @@ def _allocate_party(http: httpx.Client, hint: str) -> str:
 
 
 @pytest.fixture()
-def integration(monkeypatch: pytest.MonkeyPatch) -> IntegrationContext:
+def integration(monkeypatch: pytest.MonkeyPatch, integration_database) -> IntegrationContext:
     api_url, package_id, user_id = _configuration()
     unique = uuid4().hex[:12]
 
@@ -100,7 +128,13 @@ def integration(monkeypatch: pytest.MonkeyPatch) -> IntegrationContext:
         cash_issuer=_allocate_party(admin, f"CashIssuer-integration-{unique}"),
     )
     ledger = CantonClient(api_url, package_id=package_id, user_id=user_id)
-    settings = IntegrationSettings(api_url, package_id, user_id, parties)
+    settings = IntegrationSettings(
+        api_url,
+        package_id,
+        user_id,
+        parties,
+        memory_idempotency_fallback=integration_database is None and _enabled("CANTON_MEMORY_IDEMPOTENCY_FALLBACK"),
+    )
     monkeypatch.setattr(main, "settings", settings)
     main.app.state.canton_client = ledger
     main.app.state.idempotency = main.IdempotencyStore()
@@ -108,6 +142,74 @@ def integration(monkeypatch: pytest.MonkeyPatch) -> IntegrationContext:
     try:
         with TestClient(main.app) as api:
             yield IntegrationContext(api=api, ledger=ledger, parties=parties)
+    finally:
+        ledger.close()
+        admin.close()
+
+
+def _bearer_credentials(path: Path, parties: Parties) -> dict[str, str]:
+    """Write test-only token hashes and return plaintext tokens in memory."""
+
+    tokens = {alias: secrets.token_urlsafe(32) for alias in ("BankA", "BankB")}
+    party_ids = {"BankA": parties.bank_a, "BankB": parties.bank_b}
+    expires_at = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat().replace("+00:00", "Z")
+    path.write_text(
+        json.dumps({
+            "version": 1,
+            "credentials": [
+                {
+                    "party": alias,
+                    "partyId": party_ids[alias],
+                    "tokenHash": hashlib.sha256(tokens[alias].encode("utf-8")).hexdigest(),
+                    "expiresAt": expires_at,
+                }
+                for alias in ("BankA", "BankB")
+            ],
+        }),
+        encoding="utf-8",
+    )
+    path.chmod(0o600)
+    return tokens
+
+
+@pytest.fixture()
+def bearer_integration(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    integration_database,
+) -> IntegrationContext:
+    """Run one real-Canton test with external opaque bearer credentials."""
+
+    if integration_database is None:
+        pytest.skip("bearer integration coverage requires isolated PostgreSQL for acting-party recording")
+
+    api_url, package_id, user_id = _configuration()
+    unique = uuid4().hex[:12]
+    admin = httpx.Client(base_url=api_url, timeout=10.0)
+    parties = Parties(
+        bank_a=_allocate_party(admin, f"BankA-bearer-{unique}"),
+        bank_b=_allocate_party(admin, f"BankB-bearer-{unique}"),
+        bond_issuer=_allocate_party(admin, f"BondIssuer-bearer-{unique}"),
+        cash_issuer=_allocate_party(admin, f"CashIssuer-bearer-{unique}"),
+    )
+    credentials_file = tmp_path / "credentials.json"
+    tokens = _bearer_credentials(credentials_file, parties)
+    ledger = CantonClient(api_url, package_id=package_id, user_id=user_id)
+    settings = IntegrationSettings(
+        api_url,
+        package_id,
+        user_id,
+        parties,
+        dev_mode=False,
+        credentials_file=credentials_file,
+    )
+    monkeypatch.setattr(main, "settings", settings)
+    main.app.state.canton_client = ledger
+    main.app.state.idempotency = main.IdempotencyStore()
+
+    try:
+        with TestClient(main.app) as api:
+            yield IntegrationContext(api=api, ledger=ledger, parties=parties, tokens=tokens)
     finally:
         ledger.close()
         admin.close()
@@ -260,3 +362,69 @@ def test_isolated_observer_contract_is_not_returned_as_owned_holding(integration
     seller_locked = next(item for item in seller_holdings if item["contractId"] == locked[0].contract_id)
     assert seller_locked["owner"] == p.bank_a
     assert seller_locked["locked"] is True
+
+
+@pytest.mark.integration
+@pytest.mark.database
+def test_isolated_bearer_auth_maps_party_and_act_as(bearer_integration: IntegrationContext, db):
+    """Bearer identity must control reads, authorization and recorded commands."""
+
+    assert bearer_integration.tokens is not None
+    tokens = bearer_integration.tokens
+    p = bearer_integration.parties
+
+    identity = bearer_integration.api.get(
+        "/api/me", headers={"Authorization": f"Bearer {tokens['BankA']}"}
+    )
+    assert identity.status_code == 200
+    assert identity.json()["party"] == "BankA"
+    assert identity.json()["partyId"] == p.bank_a
+
+    invalid = bearer_integration.api.get(
+        "/api/me", headers={"Authorization": "Bearer invalid-test-token"}
+    )
+    assert (invalid.status_code, invalid.json()["errorCode"]) == (401, "E_UNAUTHORIZED")
+
+    _seed(bearer_integration)
+    trade_id = f"bearer-{uuid4().hex}"
+    proposal = bearer_integration.api.post(
+        "/api/trades",
+        headers={
+            "Authorization": f"Bearer {tokens['BankA']}",
+            "Idempotency-Key": _command_id("bearer-propose"),
+        },
+        json={
+            "tradeId": trade_id,
+            "buyer": "BankB",
+            "bondLeg": {"instrument": "MOCK-BOND", "issuer": "BondIssuer", "quantity": "100"},
+            "cashLeg": {"instrument": "MOCK-CASH", "issuer": "CashIssuer", "amount": "500"},
+        },
+    )
+    assert proposal.status_code == 200, proposal.text
+
+    with db.transaction() as conn:
+        proposed_log = list_transaction_log(conn, trade_id)
+    assert proposed_log[-1].acting_party == p.bank_a
+
+    wrong_approval = bearer_integration.api.post(
+        f"/api/trades/{trade_id}/approve",
+        headers={
+            "Authorization": f"Bearer {tokens['BankA']}",
+            "Idempotency-Key": _command_id("bearer-wrong-approval"),
+        },
+        json={},
+    )
+    assert (wrong_approval.status_code, wrong_approval.json()["errorCode"]) == (403, "E_UNAUTHORIZED")
+
+    approval = bearer_integration.api.post(
+        f"/api/trades/{trade_id}/approve",
+        headers={
+            "Authorization": f"Bearer {tokens['BankB']}",
+            "Idempotency-Key": _command_id("bearer-approve"),
+        },
+        json={},
+    )
+    assert approval.status_code == 200, approval.text
+    with db.transaction() as conn:
+        completed_log = list_transaction_log(conn, trade_id)
+    assert completed_log[-1].acting_party == p.bank_b

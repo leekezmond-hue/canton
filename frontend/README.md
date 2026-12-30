@@ -30,8 +30,9 @@ The app includes a pending trades list, bank-specific holdings, trade details, c
 settlement progress and completed-trade selection. Activity and illustrative fee
 panels are available only in offline mock mode, since their HTTP read routes
 are not implemented.
-Only the selected bank's holdings are shown. The bank picker changes the demo
-perspective; it is not authentication.
+Only the authenticated bank's holdings are shown in API mode; the bank picker is
+hidden there and cannot grant another bank's permissions. In mock mode, the
+existing bank picker remains an unrestricted fixture perspective.
 
 ## Optional mock mode
 

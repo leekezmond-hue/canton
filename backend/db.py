@@ -24,7 +24,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import datetime
 import os
-from typing import Any, Iterator, Optional, TypeVar
+from typing import Any, Iterator, Literal, Optional, TypeVar
 
 import psycopg
 from psycopg import sql
@@ -246,3 +246,85 @@ def save_idempotency_record(conn: Connection, record: NewIdempotencyRecord) -> t
     if existing is None:  # deleted between the insert and the read; very unlikely
         raise LookupError(f"idempotency key {record.idempotency_key!r} for {record.party!r} disappeared")
     return existing, False
+
+
+def reserve_idempotency_record(conn: Connection, record: NewIdempotencyRecord) -> tuple[IdempotencyRecord, bool]:
+    """Atomically insert a PROCESSING reservation, or return the winner's row."""
+
+    if record.processing_state != "PROCESSING":
+        raise ValueError("idempotency reservations must be PROCESSING")
+    row = _insert_row(
+        conn, "idempotency_keys", record, IdempotencyRecord, skip_if_exists=("party", "idempotency_key")
+    )
+    if row is not None:
+        return IdempotencyRecord.model_validate(row), True
+    existing = get_idempotency_record(conn, record.party, record.idempotency_key)
+    if existing is None:
+        raise LookupError(f"idempotency key {record.idempotency_key!r} disappeared after reservation conflict")
+    return existing, False
+
+
+def claim_stale_idempotency_record(
+    conn: Connection,
+    party: str,
+    idempotency_key: str,
+    owner: str,
+    lease_expires_at: datetime,
+) -> Optional[IdempotencyRecord]:
+    """Claim one expired reservation and move it to UNCERTAIN.
+
+    The compare-and-set predicate makes recovery safe across workers. A stale
+    PROCESSING row is never assumed to have been unsubmitted: it becomes
+    UNCERTAIN and must be reconciled against Canton before any retry.
+    """
+
+    query = sql.SQL(
+        "UPDATE idempotency_keys SET processing_state = 'UNCERTAIN', processing_owner = %(owner)s, "
+        "lease_expires_at = %(lease_expires_at)s, updated_at = now() "
+        "WHERE party = %(party)s AND idempotency_key = %(idempotency_key)s "
+        "AND processing_state IN ('PROCESSING', 'UNCERTAIN') "
+        "AND (lease_expires_at IS NULL OR lease_expires_at <= now()) "
+        "RETURNING {columns}"
+    ).format(columns=_columns(IdempotencyRecord))
+    row = conn.execute(query, {
+        "party": party,
+        "idempotency_key": idempotency_key,
+        "owner": owner,
+        "lease_expires_at": lease_expires_at,
+    }).fetchone()
+    return IdempotencyRecord.model_validate(row) if row is not None else None
+
+
+def update_idempotency_result(
+    conn: Connection,
+    *,
+    party: str,
+    idempotency_key: str,
+    owner: str,
+    state: Literal["COMPLETED", "FAILED", "UNCERTAIN"],
+    response: Optional[dict[str, Any]] = None,
+    http_status: Optional[int] = None,
+    error_code: Optional[str] = None,
+) -> IdempotencyRecord:
+    """Finalize or mark uncertain a row owned by this worker."""
+
+    query = sql.SQL(
+        "UPDATE idempotency_keys SET processing_state = %(state)s, response = %(response)s, "
+        "http_status = %(http_status)s, error_code = %(error_code)s, "
+        "lease_expires_at = NULL, updated_at = now() "
+        "WHERE party = %(party)s AND idempotency_key = %(idempotency_key)s "
+        "AND processing_owner = %(owner)s AND processing_state IN ('PROCESSING', 'UNCERTAIN') "
+        "RETURNING {columns}"
+    ).format(columns=_columns(IdempotencyRecord))
+    row = conn.execute(query, {
+        "party": party,
+        "idempotency_key": idempotency_key,
+        "owner": owner,
+        "state": state,
+        "response": Jsonb(response) if response is not None else None,
+        "http_status": http_status,
+        "error_code": error_code,
+    }).fetchone()
+    if row is None:
+        raise LookupError(f"idempotency key {idempotency_key!r} is not owned by {owner!r}")
+    return IdempotencyRecord.model_validate(row)

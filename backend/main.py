@@ -9,6 +9,7 @@ import logging
 import os
 from pathlib import Path
 import tempfile
+import threading
 from typing import Any, AsyncIterator, Iterator, Literal, Optional, Union
 from uuid import uuid4
 
@@ -21,12 +22,16 @@ try:  # Works both with `uvicorn main:app` from backend and package imports.
     from .canton_client import ActiveContract, CantonClient, CantonClientError, error_code_from_message
     from .db import Database
     from .db_models import AuditAction
+    from .idempotency import IdempotencyCoordinator, IdempotencyUnavailable
+    from .auth import CredentialStore, CredentialsConfigurationError, ExpiredCredential, InvalidCredential
     from .recording import ANONYMOUS, RequestRecord, write_record
     from .transaction_logger import LedgerCommand
 except ImportError:  # pragma: no cover - exercised by the documented uvicorn command
     from canton_client import ActiveContract, CantonClient, CantonClientError, error_code_from_message
     from db import Database
     from db_models import AuditAction
+    from idempotency import IdempotencyCoordinator, IdempotencyUnavailable
+    from auth import CredentialStore, CredentialsConfigurationError, ExpiredCredential, InvalidCredential
     from recording import ANONYMOUS, RequestRecord, write_record
     from transaction_logger import LedgerCommand
 
@@ -46,8 +51,15 @@ class Settings:
                 str(Path(tempfile.gettempdir()) / "canton-settlement-parties.json"),
             )
         )
+        self.credentials_file = Path(
+            os.getenv(
+                "CANTON_CREDENTIALS_FILE",
+                str(Path(tempfile.gettempdir()) / "canton-settlement-credentials.json"),
+            )
+        )
         self.package_id = os.getenv("CANTON_PACKAGE_ID") or self._state_value("packageId")
-        self.dev_mode = os.getenv("CANTON_DEV_MODE", "true").lower() in {"1", "true", "yes"}
+        self.dev_mode = os.getenv("CANTON_DEV_MODE", "false").lower() in {"1", "true", "yes"}
+        self.memory_idempotency_fallback = os.getenv("CANTON_MEMORY_IDEMPOTENCY_FALLBACK", "false").lower() in {"1", "true", "yes"}
 
     def _state(self) -> dict[str, Any]:
         try:
@@ -227,28 +239,66 @@ class RejectRequest(BaseModel):
 
 
 class IdempotencyStore:
-    """Process-local replay protection for the no-database local MVP."""
+    """Process-local fallback used only when PostgreSQL is intentionally absent."""
 
     def __init__(self) -> None:
-        self._records: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
+        self._records: dict[tuple[str, str], dict[str, Any]] = {}
+        self._lock = threading.RLock()
 
     def get(self, party: str, key: str, signature: str) -> Optional[dict[str, Any]]:
         record = self._records.get((party, key))
         if record is None:
             return None
-        old_signature, response = record
-        if old_signature != signature:
+        if record["fingerprint"] != signature:
             raise ApiErrorException(
                 409,
                 "E_DUPLICATE_REQUEST",
                 "This Idempotency-Key was already used for a different request.",
             )
-        replay = dict(response)
+        replay = dict(record["response"])
         replay["replayed"] = True
         return replay
 
     def put(self, party: str, key: str, signature: str, response: dict[str, Any]) -> None:
-        self._records[(party, key)] = (signature, dict(response))
+        with self._lock:
+            self._records[(party, key)] = {
+                "fingerprint": signature, "response": dict(response), "state": "COMPLETED",
+                "owner": None, "command_id": None,
+            }
+
+    def reserve(self, party: str, key: str, fingerprint: str, command_id_value: str) -> Any:
+        try:
+            from .idempotency import Reservation
+        except ImportError:  # pragma: no cover
+            from idempotency import Reservation
+        with self._lock:
+            record = self._records.get((party, key))
+            if record is None:
+                owner = f"memory-{uuid4().hex}"
+                self._records[(party, key)] = {
+                    "fingerprint": fingerprint, "response": None, "state": "PROCESSING",
+                    "owner": owner, "command_id": command_id_value,
+                }
+                return Reservation("OWNER", owner=owner, command_id=command_id_value)
+            if record["fingerprint"] != fingerprint:
+                return Reservation("CONFLICT", command_id=record["command_id"])
+            if record["state"] in {"COMPLETED", "FAILED"}:
+                replay = dict(record["response"] or {})
+                replay["replayed"] = True
+                return Reservation("REPLAY", command_id=record["command_id"], response=replay, http_status=record.get("http_status"))
+            return Reservation("IN_PROGRESS" if record["state"] == "PROCESSING" else "UNCERTAIN", command_id=record["command_id"])
+
+    def complete(self, party: str, key: str, owner: str, response: dict[str, Any], error_code: Optional[str], http_status: int) -> None:
+        with self._lock:
+            record = self._records.get((party, key))
+            if record and record["owner"] == owner:
+                record.update({"state": "FAILED" if error_code else "COMPLETED", "response": dict(response), "owner": None, "http_status": http_status})
+
+    def mark_uncertain(self, party: str, key: str, owner: Optional[str]) -> None:
+        with self._lock:
+            record = self._records.get((party, key))
+            if record and record["owner"] == owner:
+                record["state"] = "UNCERTAIN"
 
 
 def client() -> CantonClient:
@@ -266,15 +316,51 @@ def dev_party(value: Optional[str]) -> str:
     return resolved
 
 
-def resolve_party(value: str) -> str:
-    resolved = settings.party(value) or value
-    if not resolved or (resolved == value and "::" not in value):
-        raise ApiErrorException(422, "E_UNAUTHORIZED", f"Unknown party: {value}")
-    return resolved
+def authenticated_party(authorization: Optional[str], x_dev_party: Optional[str]) -> str:
+    """Resolve identity from a bearer token, with an explicit local bypass only."""
+
+    if authorization is not None:
+        parts = authorization.split()
+        if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1]:
+            raise ApiErrorException(401, "E_UNAUTHORIZED", "A valid bearer token is required.")
+        try:
+            credential = CredentialStore(settings.credentials_file).authenticate(parts[1])
+        except ExpiredCredential as exc:
+            raise ApiErrorException(401, "E_UNAUTHORIZED", "The bearer token has expired.") from exc
+        except InvalidCredential as exc:
+            raise ApiErrorException(401, "E_UNAUTHORIZED", "The bearer token is invalid.") from exc
+        except CredentialsConfigurationError as exc:
+            raise ApiErrorException(503, "E_LEDGER_ERROR", "Bearer authentication is not configured correctly.") from exc
+
+        party = credential.party_id
+        if settings.bank_alias_for(party) is None:
+            raise ApiErrorException(503, "E_LEDGER_ERROR", "The bearer credential maps to an unknown bank party.")
+        if x_dev_party:
+            selected = settings.party(x_dev_party) or x_dev_party
+            if selected != party:
+                raise ApiErrorException(401, "E_UNAUTHORIZED", "X-Dev-Party conflicts with the bearer identity.")
+        return party
+
+    if settings.dev_mode:
+        return dev_party(x_dev_party)
+    raise ApiErrorException(401, "E_UNAUTHORIZED", "A bearer token is required.")
 
 
-def command_id(idempotency_key: str) -> str:
-    return "fastapi-" + hashlib.sha256(idempotency_key.encode()).hexdigest()
+def resolve_party(value: str, allowed_aliases: tuple[str, ...]) -> str:
+    for alias in allowed_aliases:
+        configured = settings.party(alias)
+        if value == alias or value == configured:
+            if configured:
+                return configured
+            break
+    raise ApiErrorException(422, "E_UNAUTHORIZED", f"Unknown or unauthorised party: {value}")
+
+
+def command_id(idempotency_key: str, party: Optional[str] = None, action: Optional[str] = None) -> str:
+    """Build a deterministic Canton command ID scoped to caller and operation."""
+
+    material = idempotency_key if party is None or action is None else f"{party}\n{action}\n{idempotency_key}"
+    return "fastapi-" + hashlib.sha256(material.encode()).hexdigest()
 
 
 def require_idempotency(key: Optional[str]) -> str:
@@ -463,9 +549,87 @@ def signature(action: str, trade_id: str, body: Any) -> str:
     return json.dumps([action, trade_id, body], sort_keys=True, default=str)
 
 
+def request_hash(action: str, trade_id: str, body: Any) -> str:
+    return hashlib.sha256(signature(action, trade_id, body).encode()).hexdigest()
+
+
+def deterministic_trade_id(party: str, key: str) -> str:
+    return "trade-" + hashlib.sha256(f"{party}\n{key}".encode()).hexdigest()[:32]
+
+
+def idempotency() -> IdempotencyCoordinator:
+    return IdempotencyCoordinator(app.state.database, app.state.idempotency)
+
+
+def reserve_request(record: RequestRecord, action: str, key: str, body: dict[str, Any], trade_id: str) -> Optional[dict[str, Any]]:
+    fingerprint = request_hash(action, trade_id, body)
+    command = command_id(key, record.actor, action)
+    if app.state.database is None and not getattr(settings, "memory_idempotency_fallback", False):
+        raise ApiErrorException(503, "E_LEDGER_ERROR", "PostgreSQL is required for idempotency in this deployment.")
+    try:
+        reservation = idempotency().reserve(
+            party=record.actor, action=action, key=key, request_hash=fingerprint, command_id=command,
+        )
+    except IdempotencyUnavailable as exc:
+        raise ApiErrorException(503, "E_LEDGER_ERROR", "PostgreSQL is unavailable; the request was not submitted to Canton.") from exc
+    if reservation.kind == "CONFLICT":
+        raise ApiErrorException(409, "E_DUPLICATE_REQUEST", "This Idempotency-Key was already used for a different request.")
+    if reservation.kind == "REPLAY":
+        record.detail["replayed"] = True
+        if reservation.http_status is not None and reservation.http_status >= 400:
+            body = reservation.response or {"errorCode": "E_LEDGER_ERROR", "message": "The stored request failed."}
+            error = ApiErrorException(reservation.http_status, body.get("errorCode", "E_LEDGER_ERROR"), body.get("message", "The stored request failed."))
+            error.body["replayed"] = True
+            raise error
+        return reservation.response
+    if reservation.kind == "IN_PROGRESS":
+        raise ApiErrorException(409, "E_REQUEST_IN_PROGRESS", "This request is still processing. Retry with the same Idempotency-Key.")
+    if reservation.kind == "UNCERTAIN":
+        raise ApiErrorException(502, "E_LEDGER_ERROR", "The previous request outcome is uncertain. Retry with the same Idempotency-Key.")
+    record.idempotency_reserved = True
+    record.idempotency_owner = reservation.owner
+    record.idempotency_fingerprint = fingerprint
+    record.idempotency_command_id = reservation.command_id
+    record.idempotency_reconcile = reservation.kind == "RECONCILE"
+    return None
+
+
+def reconcile_request(record: RequestRecord, action: str, trade_id: str) -> Optional[dict[str, Any]]:
+    """Confirm an old command only when Canton returns that exact command ID."""
+
+    if not record.idempotency_reconcile or not record.idempotency_command_id:
+        return None
+    try:
+        transactions = client().updates(record.actor)
+    except CantonClientError as exc:
+        raise ApiErrorException(502, "E_LEDGER_ERROR", f"The previous request outcome is still uncertain: {exc}") from exc
+    if not any(item.get("commandId") == record.idempotency_command_id for item in transactions):
+        raise ApiErrorException(502, "E_LEDGER_ERROR", "The previous request outcome is still uncertain. Retry with the same Idempotency-Key.")
+    trade = find_trade(record.actor, trade_id)
+    expected = {
+        "PROPOSE": "PENDING_APPROVAL",
+        "APPROVE": "SETTLED",
+        "REJECT": "REJECTED",
+        "WITHDRAW": "WITHDRAWN",
+    }[action]
+    if trade.status != expected:
+        raise ApiErrorException(502, "E_LEDGER_ERROR", "Canton recorded the command, but its resulting trade state is not available yet.")
+    record.trade = trade
+    if action == "PROPOSE":
+        response: dict[str, Any] = trade_response(trade).model_dump()
+    else:
+        response = ActionResult(tradeId=trade_id, status=trade.status).model_dump()
+    record.idempotency_reconcile = False
+    record.idempotency_uncertain = False
+    record.idempotency_final_state = "COMPLETED"
+    record.idempotency_response = response
+    return response
+
+
 @contextmanager
 def recorded_request(
     action_name: AuditAction,
+    authorization: Optional[str],
     x_dev_party: Optional[str],
     idempotency_key: Optional[str],
     body: dict[str, Any],
@@ -474,39 +638,58 @@ def recorded_request(
     """Resolve the calling bank, run the request, then record it in PostgreSQL.
 
     Refusals are recorded with the error code and HTTP status the API returns,
-    including a missing or unknown X-Dev-Party, which is recorded as
-    ``anonymous`` with the header's value in the detail.
+    including missing or invalid credentials, which are recorded as
+    ``anonymous`` with the supplied development header when one was present.
     """
 
     record = RequestRecord(action=action_name, idempotency_key=idempotency_key, trade_id=trade_id, detail={"request": body})
+    coordinator = idempotency()
     try:
-        record.actor = dev_party(x_dev_party)
+        record.actor = authenticated_party(authorization, x_dev_party)
         yield record
     except ApiErrorException as exc:
         if record.actor == ANONYMOUS and x_dev_party:
             record.detail["devParty"] = x_dev_party
+        if record.idempotency_reserved and not record.idempotency_uncertain:
+            record.idempotency_final_state = "FAILED"
+            record.idempotency_response = exc.body
         write_record(
             app.state.database, record,
             outcome=exc.body["errorCode"], http_status=exc.status_code, message=exc.body["message"],
+            idempotency=coordinator,
         )
+        if app.state.database is None and record.idempotency_reserved and not record.idempotency_uncertain:
+            coordinator.complete_memory(
+                party=record.actor, key=record.idempotency_key or "", owner=record.idempotency_owner,
+                response=record.idempotency_response or exc.body, error_code=exc.body["errorCode"], http_status=exc.status_code,
+            )
         raise
-    write_record(app.state.database, record, outcome="OK", http_status=200)
+    write_record(app.state.database, record, outcome="OK", http_status=200, idempotency=coordinator)
+    if app.state.database is None and record.idempotency_reserved and not record.idempotency_uncertain:
+        coordinator.complete_memory(
+            party=record.actor, key=record.idempotency_key or "", owner=record.idempotency_owner,
+            response=record.idempotency_response or {}, error_code=None, http_status=200,
+        )
 
 
 def action(
     trade_id: str,
     *,
-    action_name: Literal["approve", "reject"],
+    action_name: Literal["approve", "reject", "withdraw"],
     record: RequestRecord,
     key: str,
     body: dict[str, Any],
 ) -> dict[str, Any]:
     actor = record.actor
-    request_signature = signature(action_name, trade_id, body)
-    previous = app.state.idempotency.get(actor, key, request_signature)
+    previous = reserve_request(record, action_name.upper(), key, body, trade_id)
     if previous is not None:
+        record.trade_id = previous.get("tradeId", trade_id)
         record.detail["replayed"] = True
         return previous
+
+    reconciled = reconcile_request(record, action_name.upper(), trade_id)
+    if reconciled is not None:
+        return reconciled
 
     trade = find_trade(actor, trade_id)
     expected_actor = trade.buyer if action_name in {"approve", "reject"} else trade.seller
@@ -542,9 +725,12 @@ def action(
         choice_argument = {"cashHolding": cash.contract_id}
         choice = "Accept"
     else:
-        choice = "Reject"
+        choice = "Reject" if action_name == "reject" else "Withdraw"
 
-    record.command = LedgerCommand("APPROVE" if choice == "Accept" else "REJECT", actor, command_id(key), trade_id,
+    command = command_id(key, actor, action_name.upper())
+    record.command = LedgerCommand(
+                                   "APPROVE" if choice == "Accept" else ("REJECT" if choice == "Reject" else "WITHDRAW"),
+                                   actor, command, trade_id,
                                    cash_amount=trade.cash_amount, cash_instrument=trade.cash_instrument)
     try:
         record.reply = client().exercise(
@@ -553,21 +739,30 @@ def action(
             choice,
             choice_argument,
             act_as=actor,
-            command_id=command_id(key),
+            command_id=command,
             read_as=[trade.seller, trade.buyer],
         )
     except CantonClientError as exc:
         record.canton_status = exc.status_code
+        if record.idempotency_reserved and (exc.definite_answer is not True and (exc.status_code is None or exc.status_code >= 500)):
+            record.idempotency_uncertain = True
+            idempotency().mark_uncertain(party=actor, key=key, owner=record.idempotency_owner)
         raise ledger_error(exc) from exc
     # Set before the read below, so the stored trade follows the ledger even if that read fails.
-    record.trade = replace(trade, status="SETTLED" if choice == "Accept" else "REJECTED")
+    resulting_status: TradeStatus = {
+        "Accept": "SETTLED",
+        "Reject": "REJECTED",
+        "Withdraw": "WITHDRAWN",
+    }[choice]
+    record.trade = replace(trade, status=resulting_status)
 
     updated = find_trade(actor, trade_id)
     if updated.status == "PENDING_APPROVAL":
         raise ApiErrorException(502, "E_LEDGER_ERROR", "Canton confirmed a command without closing the proposal.")
     result = ActionResult(tradeId=trade_id, status=updated.status)
     response = result.model_dump()
-    app.state.idempotency.put(actor, key, request_signature, response)
+    record.idempotency_final_state = "COMPLETED"
+    record.idempotency_response = response
     return response
 
 
@@ -620,9 +815,12 @@ def health() -> dict[str, str]:
 
 
 @app.get("/api/me", response_model=DevelopmentIdentity)
-def development_identity(x_dev_party: Optional[str] = Header(None, alias="X-Dev-Party")) -> DevelopmentIdentity:
+def development_identity(
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_dev_party: Optional[str] = Header(None, alias="X-Dev-Party"),
+) -> DevelopmentIdentity:
     """Read the current setup's public party IDs; this does not allocate parties."""
-    party_id = dev_party(x_dev_party)
+    party_id = authenticated_party(authorization, x_dev_party)
     aliases = ("BankA", "BankB", "BondIssuer", "CashIssuer")
     parties = {alias: settings.party(alias) for alias in aliases}
     if any(not value for value in parties.values()) or len(set(parties.values())) != len(aliases):
@@ -635,8 +833,11 @@ def development_identity(x_dev_party: Optional[str] = Header(None, alias="X-Dev-
 
 @app.get("/api/holdings", response_model=list[HoldingResponse])
 @app.get("/holdings", response_model=list[HoldingResponse], include_in_schema=False)
-def holdings(x_dev_party: Optional[str] = Header(None, alias="X-Dev-Party")) -> list[HoldingResponse]:
-    party = dev_party(x_dev_party)
+def holdings(
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_dev_party: Optional[str] = Header(None, alias="X-Dev-Party"),
+) -> list[HoldingResponse]:
+    party = authenticated_party(authorization, x_dev_party)
     return [
         holding_response(item)
         for item in active_for_party(party)
@@ -649,9 +850,10 @@ def holdings(x_dev_party: Optional[str] = Header(None, alias="X-Dev-Party")) -> 
 @app.get("/settlements", response_model=list[TradeResponse], include_in_schema=False)
 def settlements(
     status: Optional[TradeStatus] = None,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
     x_dev_party: Optional[str] = Header(None, alias="X-Dev-Party"),
 ) -> list[TradeResponse]:
-    party = dev_party(x_dev_party)
+    party = authenticated_party(authorization, x_dev_party)
     return [
         trade_response(trade)
         for trade in discovered_trades(party)
@@ -661,27 +863,32 @@ def settlements(
 
 @app.get("/api/trades/{trade_id}", response_model=TradeResponse)
 @app.get("/settlements/{trade_id}", response_model=TradeResponse, include_in_schema=False)
-def settlement(trade_id: str, x_dev_party: Optional[str] = Header(None, alias="X-Dev-Party")) -> TradeResponse:
-    return trade_response(find_trade(dev_party(x_dev_party), trade_id))
+def settlement(
+    trade_id: str,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_dev_party: Optional[str] = Header(None, alias="X-Dev-Party"),
+) -> TradeResponse:
+    return trade_response(find_trade(authenticated_party(authorization, x_dev_party), trade_id))
 
 
 @app.post("/api/trades", response_model=TradeResponse)
 @app.post("/settlements", response_model=TradeResponse, include_in_schema=False)
 def propose_settlement(
     trade: SettlementProposalRequest,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
     x_dev_party: Optional[str] = Header(None, alias="X-Dev-Party"),
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> Union[TradeResponse, dict[str, Any]]:
-    with recorded_request("PROPOSE", x_dev_party, idempotency_key, trade.model_dump(mode="json"), trade.tradeId) as record:
+    with recorded_request("PROPOSE", authorization, x_dev_party, idempotency_key, trade.model_dump(mode="json"), trade.tradeId) as record:
         return propose(trade, record, idempotency_key)
 
 
 def propose(trade: SettlementProposalRequest, record: RequestRecord, idempotency_key: Optional[str]) -> Union[TradeResponse, JSONResponse]:
     seller = record.actor
-    if not idempotency_key:
-        raise ApiErrorException(400, "E_DUPLICATE_REQUEST", "Idempotency-Key is required for state-changing requests.")
-    request_signature = signature("propose", trade.tradeId or "", trade.model_dump(mode="json"))
-    previous = app.state.idempotency.get(seller, idempotency_key, request_signature)
+    key = require_idempotency(idempotency_key)
+    request_body = trade.model_dump(mode="json")
+    candidate_trade_id = trade.tradeId or deterministic_trade_id(seller, key)
+    previous = reserve_request(record, "PROPOSE", key, request_body, candidate_trade_id)
     if previous is not None:
         record.trade_id = previous["tradeId"]
         record.detail["replayed"] = True
@@ -690,10 +897,15 @@ def propose(trade: SettlementProposalRequest, record: RequestRecord, idempotency
         # the extra ``replayed`` field from an idempotent replay.
         return JSONResponse(status_code=200, content=previous)
 
-    buyer = resolve_party(trade.buyer)
+    reconciled = reconcile_request(record, "PROPOSE", candidate_trade_id)
+    if reconciled is not None:
+        record.trade_id = reconciled["tradeId"]
+        return JSONResponse(status_code=200, content=reconciled)
+
+    buyer = resolve_party(trade.buyer, ("BankA", "BankB"))
     if buyer == seller:
         raise ApiErrorException(403, "E_UNAUTHORIZED", "Seller and buyer must be distinct parties.")
-    requested_bond_issuer = resolve_party(trade.bondIssuer) if trade.bondIssuer else None
+    requested_bond_issuer = resolve_party(trade.bondIssuer, ("BondIssuer",)) if trade.bondIssuer else None
     selected: Optional[ActiveContract] = None
     for holding in active_for_party(seller, "BondHolding"):
         argument = holding.argument
@@ -702,6 +914,7 @@ def propose(trade: SettlementProposalRequest, record: RequestRecord, idempotency
         if (
             argument.get("owner") == seller
             and argument.get("instrument") == trade.bondInstrument
+            and argument.get("issuer") == settings.party("BondIssuer")
             and (requested_bond_issuer is None or argument.get("issuer") == requested_bond_issuer)
             and argument.get("lockedFor") is None
             and Decimal(str(argument.get("quantity", "0"))) == trade.bonds
@@ -712,13 +925,19 @@ def propose(trade: SettlementProposalRequest, record: RequestRecord, idempotency
         raise ApiErrorException(422, "E_WRONG_ASSET", "No unlocked bond holding matches the requested amount and instrument.")
 
     buyer_cash = active_for_party(buyer, "CashHolding")
-    cash_candidates = [item for item in buyer_cash if item.argument.get("owner") == buyer and item.argument.get("instrument") == trade.cashInstrument]
-    cash_issuer = resolve_party(trade.cashIssuer) if trade.cashIssuer else (cash_candidates[0].argument.get("issuer") if cash_candidates else None)
+    cash_candidates = [
+        item for item in buyer_cash
+        if item.argument.get("owner") == buyer
+        and item.argument.get("instrument") == trade.cashInstrument
+        and item.argument.get("issuer") == settings.party("CashIssuer")
+    ]
+    cash_issuer = resolve_party(trade.cashIssuer, ("CashIssuer",)) if trade.cashIssuer else (cash_candidates[0].argument.get("issuer") if cash_candidates else None)
     if not cash_issuer:
         raise ApiErrorException(422, "E_WRONG_ASSET", "No matching cash issuer is visible for the buyer.")
 
-    trade_id = record.trade_id = trade.tradeId or f"trade-{uuid4().hex}"
-    record.command = LedgerCommand("PROPOSE", seller, command_id(idempotency_key), trade_id,
+    trade_id = record.trade_id = candidate_trade_id
+    command = command_id(key, seller, "PROPOSE")
+    record.command = LedgerCommand("PROPOSE", seller, command, trade_id,
                                    cash_amount=trade.cash, cash_instrument=trade.cashInstrument)
     try:
         record.reply = client().exercise(
@@ -733,16 +952,20 @@ def propose(trade: SettlementProposalRequest, record: RequestRecord, idempotency
                 "tradeId": trade_id,
             },
             act_as=seller,
-            command_id=command_id(idempotency_key),
+            command_id=command,
         )
     except CantonClientError as exc:
         record.canton_status = exc.status_code
+        if record.idempotency_reserved and (exc.definite_answer is not True and (exc.status_code is None or exc.status_code >= 500)):
+            record.idempotency_uncertain = True
+            idempotency().mark_uncertain(party=seller, key=key, owner=record.idempotency_owner)
         raise ledger_error(exc) from exc
 
     proposed = find_trade(seller, trade_id)
     record.trade = replace(proposed, status="PENDING_APPROVAL")
     result = trade_response(proposed)
-    app.state.idempotency.put(seller, idempotency_key, request_signature, result.model_dump())
+    record.idempotency_final_state = "COMPLETED"
+    record.idempotency_response = result.model_dump()
     return result
 
 
@@ -751,11 +974,12 @@ def propose(trade: SettlementProposalRequest, record: RequestRecord, idempotency
 def approve_settlement(
     trade_id: str,
     request: Optional[ApproveRequest] = None,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
     x_dev_party: Optional[str] = Header(None, alias="X-Dev-Party"),
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> dict[str, Any]:
     body = (request or ApproveRequest()).model_dump()
-    with recorded_request("APPROVE", x_dev_party, idempotency_key, body, trade_id) as record:
+    with recorded_request("APPROVE", authorization, x_dev_party, idempotency_key, body, trade_id) as record:
         key = require_idempotency(idempotency_key)
         return action(trade_id, action_name="approve", record=record, key=key, body=body)
 
@@ -765,10 +989,24 @@ def approve_settlement(
 def reject_settlement(
     trade_id: str,
     request: Optional[RejectRequest] = None,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
     x_dev_party: Optional[str] = Header(None, alias="X-Dev-Party"),
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> dict[str, Any]:
     body = (request or RejectRequest()).model_dump()
-    with recorded_request("REJECT", x_dev_party, idempotency_key, body, trade_id) as record:
+    with recorded_request("REJECT", authorization, x_dev_party, idempotency_key, body, trade_id) as record:
         key = require_idempotency(idempotency_key)
         return action(trade_id, action_name="reject", record=record, key=key, body=body)
+
+
+@app.post("/api/trades/{trade_id}/withdraw", response_model=ActionResult)
+@app.post("/settlements/{trade_id}/withdraw", response_model=ActionResult, include_in_schema=False)
+def withdraw_settlement(
+    trade_id: str,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_dev_party: Optional[str] = Header(None, alias="X-Dev-Party"),
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+) -> dict[str, Any]:
+    with recorded_request("WITHDRAW", authorization, x_dev_party, idempotency_key, {}, trade_id) as record:
+        key = require_idempotency(idempotency_key)
+        return action(trade_id, action_name="withdraw", record=record, key=key, body={})

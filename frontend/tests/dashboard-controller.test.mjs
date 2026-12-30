@@ -218,3 +218,31 @@ test('retrying an unknown outcome never presents missing balances as an empty po
   delayed.resolve(); await retry
   assert.equal(controller.getSnapshot().data.trade.status, 'SETTLED')
 })
+
+test('logout clears cached dashboard data and prevents a stale read from restoring it', async () => {
+  const backing = apiFor()
+  const pending = defer()
+  const controller = createDashboardController({ ...backing, load: () => pending.promise })
+  const started = controller.start()
+  controller.logout()
+  pending.resolve(await backing.load('BankA'))
+  await started
+  assert.equal(controller.getSnapshot().data, null)
+  assert.equal(controller.getSnapshot().pendingRequest, false)
+  assert.equal(controller.getSnapshot().loadError, null)
+})
+
+test('logout clears an uncertain pending action and ignores its late response', async () => {
+  const backing = apiFor('pending')
+  const pending = defer()
+  const controller = createDashboardController({ ...backing, async act() { return pending.promise } }, 'BankB')
+  await controller.start()
+  const id = controller.getSnapshot().data.trade.tradeId
+  const action = controller.act({ tradeId: id, action: 'approve', requestId: 'logout-action' })
+  controller.logout()
+  pending.resolve({ ok: true, tradeId: id, status: 'SETTLED', replayed: false })
+  await action
+  assert.equal(controller.getSnapshot().data, null)
+  assert.equal(controller.getSnapshot().pendingRequest, false)
+  assert.equal(controller.getSnapshot().busy, false)
+})

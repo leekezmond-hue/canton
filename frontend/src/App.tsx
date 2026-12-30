@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ActionDialog } from './components/ActionDialog.tsx'
+import { CredentialEntry } from './components/CredentialEntry.tsx'
 import { ProposalDialog } from './components/ProposalDialog.tsx'
 import { PendingTrades } from './components/PendingTrades.tsx'
 import { HoldingsDashboard } from './components/HoldingsDashboard.tsx'
@@ -24,6 +25,9 @@ export default function App() {
   const dashboard = useDashboard(Boolean(decision || proposal))
   const { bank, data, busy, loading, loadError, refreshing, pendingRequest } = dashboard
   const mock = dashboard.mode === 'mock'
+  if (!mock && (!dashboard.token || dashboard.credentialError)) {
+    return <CredentialEntry error={dashboard.credentialError} onSubmit={dashboard.setCredential} />
+  }
   const unavailable = busy || loading || refreshing || pendingRequest || Boolean(loadError)
   function openProposal() { if (!unavailable && data) setProposal({ bank, holdings: structuredClone(data.holdings) }) }
 
@@ -62,13 +66,13 @@ export default function App() {
           <header className="topbar">
             <p className="breadcrumbs"><span>Workspace</span><span aria-hidden="true">/</span><span>Settlement overview</span></p>
             <span className="mobile-brand">canton / demo</span>
-            <div className="topbar-right"><span className="topbar-label">{mock ? 'Mock data' : 'FastAPI · Local Canton'}</span><span className="avatar" aria-label={bankName(bank)}>{bank === 'BankA' ? 'A' : 'B'}</span></div>
+            <div className="topbar-right"><span className="topbar-label">{mock ? 'Mock data' : 'FastAPI · Local Canton'}</span>{!mock && <button type="button" className="btn" onClick={dashboard.logout}>Log out</button>}<span className="avatar" aria-label={bankName(bank)}>{bank === 'BankA' ? 'A' : 'B'}</span></div>
           </header>
           <main className="content" id="overview" tabIndex={-1}>
             <div className="page-heading">
               <div><h1>Settlement overview</h1><p>A bond-for-cash exchange between two institutions.</p></div>
               <div className="heading-actions">
-                <BankSelector bank={bank} disabled={busy || pendingRequest} onChange={dashboard.selectBank} />
+                {mock && <BankSelector bank={bank} disabled={busy || pendingRequest} onChange={dashboard.selectBank} />}
                 {bank === 'BankA' && <button type="button" className="btn primary" disabled={unavailable || !data} onClick={openProposal}>New proposal</button>}
               </div>
             </div>
@@ -95,7 +99,7 @@ export default function App() {
               <div className="dashboard-grid">
                 <div className="main-column">
                   {Boolean(data.trades?.length) && <label className="trade-selector">View trade<select value={data.trade?.tradeId ?? ''} disabled={unavailable} onChange={event => { void reviewTrade(event.target.value) }}><option value="" disabled>Select a trade</option>{data.trades?.map(trade => <option key={trade.tradeId} value={trade.tradeId}>{trade.tradeId} · {trade.status.toLowerCase().replaceAll('_', ' ')}</option>)}</select></label>}
-                  {data.trade ? <TradeCard data={data} allowWithdraw={mock} busy={unavailable} onAction={openDecision} /> : <section className="panel panel-inner empty-trade" id="trade" aria-labelledby="trade-title">
+                  {data.trade ? <TradeCard data={data} allowWithdraw busy={unavailable} onAction={openDecision} /> : <section className="panel panel-inner empty-trade" id="trade" aria-labelledby="trade-title">
                     <span className="eyebrow">Start a trade</span>
                     <h2 id="trade-title">{data.pendingTrades.length ? 'Select a proposal' : 'No proposal selected'}</h2>
                     <p>{data.pendingTrades.length ? 'Choose Review from the pending trades list above.' : bank === 'BankA' ? 'Offer your bonds to Bank B in exchange for simulated cash.' : 'Switch to Bank A to create a proposal. You can return here to review it.'}</p>

@@ -91,15 +91,16 @@ test('proposal writes nested string-valued legs with a stable key and no seller 
   assert.equal(typeof JSON.parse(write.body).cashLeg.amount, 'string')
 })
 
-test('approve/reject requests use backend bodies, encode IDs and retain replay results', async () => {
-  for (const name of ['approve', 'reject']) {
+test('approve/reject/withdraw requests use backend bodies, encode IDs and retain replay results', async () => {
+  for (const name of ['approve', 'reject', 'withdraw']) {
     const id = 'trade ?#1'
     const path = `/api/trades/${encodeURIComponent(id)}/${name}`
-    const { api, calls } = fake({ [path]: () => json({ ok: true, tradeId: id, status: name === 'approve' ? 'SETTLED' : 'REJECTED', replayed: true }) })
-    const result = await api.act({ ...action, action: name, tradeId: id, reason: '  Price too high  ' })
+    const expected = name === 'approve' ? 'SETTLED' : name === 'reject' ? 'REJECTED' : 'WITHDRAWN'
+    const { api, calls } = fake({ [path]: () => json({ ok: true, tradeId: id, status: expected, replayed: true }) })
+    const result = await api.act({ ...action, action: name, bank: name === 'withdraw' ? 'BankA' : 'BankB', tradeId: id, reason: '  Price too high  ' })
     assert.equal(result.ok, true)
     assert.equal(result.replayed, true)
-    assert.deepEqual(JSON.parse(calls[0].body), name === 'approve' ? { cashHoldingId: null } : { reason: 'Price too high' })
+    assert.deepEqual(JSON.parse(calls[0].body), name === 'approve' ? { cashHoldingId: null } : name === 'reject' ? { reason: 'Price too high' } : {})
     assert.equal(calls[0].headers['Idempotency-Key'], 'action-key')
   }
 })
@@ -115,6 +116,13 @@ test('known refusals preserve backend codes; FastAPI validation details become r
   const result = await api.propose(proposal)
   assert.match(result.error.message, /body.cashLeg.amount.*valid decimal/)
   assert.equal(result.retrySameRequest, undefined)
+})
+
+test('an in-progress idempotency response is retryable, while a conflicting key is not', async () => {
+  const inProgress = fake({ '/api/trades/trade-1/approve': () => json({ status: 'FAILED', errorCode: 'E_REQUEST_IN_PROGRESS', message: 'Still processing' }, 409) })
+  assert.equal((await inProgress.api.act(action)).retrySameRequest, true)
+  const conflict = fake({ '/api/trades/trade-1/approve': () => json({ status: 'FAILED', errorCode: 'E_DUPLICATE_REQUEST', message: 'Different request' }, 409) })
+  assert.equal((await conflict.api.act(action)).retrySameRequest, undefined)
 })
 
 test('server errors, malformed success and lost POST responses have unknown outcomes; reads never fall back', async () => {
@@ -142,12 +150,19 @@ test('timeouts are bounded and cancellation reaches fetch', async () => {
   await assert.rejects(read, { name: 'AbortError' })
 })
 
-test('withdraw is unavailable and a failed identity read prevents any proposal POST', async () => {
-  const { api, calls } = fake({ '/api/me': () => json({ status: 'FAILED', errorCode: 'E_UNAUTHORIZED', message: 'Disabled' }, 401) })
-  assert.equal((await api.act({ ...action, action: 'withdraw' })).ok, false)
-  assert.equal(calls.length, 0)
-  assert.equal((await api.propose(proposal)).ok, false)
-  assert.ok(calls.every(call => call.method === 'GET'))
+test('withdraw uses the live API and a failed identity read prevents any proposal POST', async () => {
+  const id = 'trade ?#1'
+  const path = `/api/trades/${encodeURIComponent(id)}/withdraw`
+  const { api, calls } = fake({ [path]: () => json({ ok: true, tradeId: id, status: 'WITHDRAWN', replayed: false }) })
+  const result = await api.act({ ...action, action: 'withdraw', bank: 'BankA', tradeId: id })
+  assert.equal(result.ok, true)
+  assert.deepEqual(JSON.parse(calls[0].body), {})
+  assert.equal(calls[0].headers['Idempotency-Key'], 'action-key')
+
+  const failedIdentity = fake({ '/api/me': () => json({ status: 'FAILED', errorCode: 'E_UNAUTHORIZED', message: 'Disabled' }, 401) })
+  assert.equal(failedIdentity.calls.length, 0)
+  assert.equal((await failedIdentity.api.propose(proposal)).ok, false)
+  assert.ok(failedIdentity.calls.every(call => call.method === 'GET'))
 })
 
 test('real HTTP transport reads a loopback server using the configurable API base', async t => {
@@ -165,4 +180,31 @@ test('real HTTP transport reads a loopback server using the configurable API bas
   assert.equal(view.holdings[0].amount, '500')
   assert.deepEqual(requests.map(item => item.path), ['/api/me', '/api/trades', '/api/holdings'])
   assert.ok(requests.every(item => item.bank === 'BankB'))
+})
+
+test('bearer transport sends only the token and adopts the authenticated bank from /api/me', async () => {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, ...init })
+    const path = new URL(url, 'http://local').pathname
+    if (path === '/api/me') return json(identity('BankB'))
+    if (path === '/api/trades') return json([trade()])
+    if (path === '/api/holdings') return json([holding('BankB')])
+    throw new Error(`Unexpected path ${path}`)
+  }
+  const view = await createHttpApi({ token: 'opaque-bank-b-token', fetchImpl }).load('BankA')
+  assert.equal(view.bank, 'BankB')
+  assert.ok(calls.every(call => call.headers.Authorization === 'Bearer opaque-bank-b-token'))
+  assert.ok(calls.every(call => call.headers['X-Dev-Party'] === undefined))
+})
+
+test('bearer 401 responses expose a credential error for the live-mode entry screen', async () => {
+  let authError = null
+  const api = createHttpApi({
+    token: 'expired-token',
+    onAuthError: message => { authError = message },
+    fetchImpl: async () => json({ status: 'FAILED', errorCode: 'E_UNAUTHORIZED', message: 'The bearer token has expired.' }, 401),
+  })
+  await assert.rejects(api.load('BankA'), /expired/)
+  assert.equal(authError, 'The bearer token has expired.')
 })

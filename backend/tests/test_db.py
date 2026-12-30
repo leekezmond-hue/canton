@@ -10,14 +10,16 @@ never touched:
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from concurrent.futures import ThreadPoolExecutor
 import json
 
 import psycopg
 import pytest
 
 from backend.db import (
+    claim_stale_idempotency_record,
     get_idempotency_record,
     get_trade,
     insert_audit_event,
@@ -26,7 +28,9 @@ from backend.db import (
     list_audit_events,
     list_trades,
     list_transaction_log,
+    reserve_idempotency_record,
     save_idempotency_record,
+    update_idempotency_result,
     update_trade_status,
 )
 from backend.db_models import NewAuditEvent, NewIdempotencyRecord, NewTrade, NewTransactionLogEntry
@@ -280,3 +284,55 @@ def test_another_party_can_use_the_same_key(db):
     with db.transaction() as conn:
         assert get_idempotency_record(conn, B, "approve-demo-001").party == B
         assert get_idempotency_record(conn, A, "unknown-key") is None
+
+
+def processing_record(key: str = "processing-key", owner: str = "worker-1", lease: datetime | None = None) -> NewIdempotencyRecord:
+    return NewIdempotencyRecord(
+        party=A,
+        idempotency_key=key,
+        action="APPROVE",
+        trade_id="trade-1",
+        request_hash="c" * 64,
+        command_id="fastapi-" + "c" * 64,
+        processing_state="PROCESSING",
+        processing_owner=owner,
+        lease_expires_at=lease or datetime.now(timezone.utc),
+    )
+
+
+def test_processing_reservation_can_be_completed_once_and_replayed_after_restart(db):
+    with db.transaction() as conn:
+        reserved, inserted = reserve_idempotency_record(conn, processing_record())
+        assert inserted is True and reserved.processing_state == "PROCESSING"
+        completed = update_idempotency_result(
+            conn, party=A, idempotency_key="processing-key", owner="worker-1",
+            state="COMPLETED", response={"ok": True, "tradeId": "trade-1"}, http_status=200,
+        )
+        assert completed.processing_state == "COMPLETED"
+    with db.transaction() as conn:
+        replay = get_idempotency_record(conn, A, "processing-key")
+        assert replay is not None and replay.response == {"ok": True, "tradeId": "trade-1"}
+
+
+def test_stale_processing_reservation_is_claimed_as_uncertain(db):
+    with db.transaction() as conn:
+        reserve_idempotency_record(conn, processing_record("stale-key", lease=datetime(2020, 1, 1, tzinfo=timezone.utc)))
+        claimed = claim_stale_idempotency_record(
+            conn, A, "stale-key", "recovery-worker", datetime.now(timezone.utc),
+        )
+        assert claimed is not None
+        assert claimed.processing_state == "UNCERTAIN"
+        assert claimed.processing_owner == "recovery-worker"
+
+
+def test_concurrent_reservations_have_one_winner(db):
+    key = "concurrent-key"
+
+    def reserve(owner: str):
+        record = processing_record(key, owner, datetime.now(timezone.utc) + timedelta(seconds=30))
+        with db.transaction() as conn:
+            return reserve_idempotency_record(conn, record)[1]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(reserve, ("worker-a", "worker-b")))
+    assert sorted(results) == [False, True]
