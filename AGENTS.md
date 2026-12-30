@@ -2,7 +2,7 @@
 
 Context for coding agents (Codex, Claude Code, Cursor, GitHub Copilot and others) and for people working in this repository. Claude Code loads this file through `CLAUDE.md`. If your assistant cannot read the repository, such as the ChatGPT app, paste or upload this file at the start of the conversation. Keep it short and current: update it in the same PR whenever a decision below changes.
 
-Last updated: 17 Dec 2026. The timeline and task split follow the team's master plan as of 17 Dec 2026. The code facts describe `main` after PR #79.
+Last updated: 17 Dec 2026. The timeline and task split follow the team's master plan as of 17 Dec 2026, except that submission moved from 31 Dec to 6 Jan 2027. The code facts describe `main` after PR #79.
 
 Frontend update in the tasks #25–28 branch: the mock dashboard starts at **Ready to propose** as Bank A. A form selects a whole owned, unlocked bond holding and a total cash payment, then creates a pending trade with a reservation. `Holding.owner`, `E_WRONG_ASSET` and `E_ASSET_LOCKED` are supported. The pending list filters by party and status, with per-trade detail and refresh. Buyer approval/rejection confirmations are tied to a trade ID, preserve errors and reuse keys for uncertain retries. A separate two-proposal fixture uses whole 60- and 40-bond holdings totalling the same 100 bonds. The holdings dashboard groups exact-owned holdings by asset and issuer, shows total/available/reserved amounts with BigInt arithmetic, and exposes individual owner/contract records. Balances reload after decisions; failed reads never display zero balances. Requests use nested legs, omit seller identity and keep amounts as decimal strings. It is still mock-backed; full party-ID mapping and HTTP wiring (#41) remain separate work. See `frontend/README.md` for checks and `docs/frontend-mock-api.md` for the adapter contract.
 
@@ -18,7 +18,7 @@ The build must show:
 2. where a shared network is actually needed, and where a normal database would do
 3. the link between a useful workflow, network demand and token value, **including where that link is weak**
 
-**Deliverables (due 31 Dec 2026):** a runnable demo using simulated transactions, sample records, completed and rejected settlement examples with logs, and a setup guide.
+**Deliverables (due 6 Jan 2027):** a runnable demo using simulated transactions, sample records, completed and rejected settlement examples with logs, and a setup guide.
 
 ## Team
 
@@ -287,7 +287,7 @@ Five phases. Each one ends with a deliverable that the next phase builds on.
 | 2. Core development | 15 to 19 Dec | The settlement logic itself | Daml tests show the basic settlement scenario, together with the frontend, for the happy path and F2 (atomicity) |
 | 3. End-to-end integration | 20 to 23 Dec | Connect every component | The whole settlement workflow runs end to end |
 | 4. Security and testing | 24 to 27 Dec | Handle invalid or unauthorised operations correctly | All planned security features in place; every failure case (F1 to F6) handled |
-| 5. Final delivery | 28 to 31 Dec | Finish and submit | 28: integration tests done, critical defects fixed. 29: feature freeze, demo rehearsal, check the setup is reproducible. 30: README, architecture diagrams, research note, logs and screenshots. 31: final check and submission |
+| 5. Final delivery | 28 Dec to 6 Jan | Finish and submit | 28: integration tests done, critical defects fixed. 29: feature freeze, demo rehearsal, check the setup is reproducible. 30: README, architecture diagrams, research note, logs and screenshots. 31: final check. Submission moved from 31 Dec to 6 Jan |
 
 Tasks per phase:
 
