@@ -133,16 +133,17 @@ multi-worker-safe and must not be used in shared deployments.
 
 ## Recording from the API
 
-When `DATABASE_URL` is set, the API opens the database at startup and records every `POST` to `/api/trades`, `/approve` and `/reject` (and their old `/settlements` paths) once its outcome is known. `backend/recording.py` writes the rows for one request in one transaction:
+When `DATABASE_URL` is set, the API opens the database at startup and records every `POST` to `/api/trades`, `/approve`, `/reject` and `/withdraw` (and their old `/settlements` paths) once its outcome is known. `backend/recording.py` writes the rows for one request in one transaction:
 
 | What happened | `trades` | `transaction_log` | `audit_events` |
 | --- | --- | --- | --- |
 | A proposal commits | New row, `PENDING_APPROVAL` | `COMMITTED` row | `OK`, 200 |
 | An approval commits | `SETTLED`, with the `Accept` transaction's update id and `effectiveAt` | `COMMITTED` row with the notional | `OK`, 200 |
-| A rejection commits | `REJECTED` | `COMMITTED` row | `OK`, 200 |
+| A rejection or withdrawal commits | `REJECTED` or `WITHDRAWN` | `COMMITTED` row | `OK`, 200 |
 | Canton refuses the command (an HTTP 4xx, such as F2 with a named cash holding that is too small) | Unchanged | `REJECTED` row with the error code and no traffic | The error code and status |
 | The backend refuses before submitting (F2 and F6 through the API, F4, F5, a missing key or party) | Unchanged | None | The error code and status |
 | A timeout, a lost connection or a 5xx from Canton | Unchanged | None, because the command may still have committed | `E_LEDGER_ERROR`, 502 |
+| A retry with the same key finds that the command committed after all | As for a reply that arrived | `COMMITTED` row, built from the transaction in Canton's update stream | `OK`, 200, with `"reconciled": true` in `detail` |
 | An identical retry with the same key (F5) | Unchanged | None | `OK`, 200, with `"replayed": true` in `detail` |
 
 - `audit_events.actor` is the calling bank's full party id, or `anonymous` when `X-Dev-Party` is missing or names no bank. In that case `detail.devParty` keeps the header's value.

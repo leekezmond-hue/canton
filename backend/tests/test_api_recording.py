@@ -45,21 +45,16 @@ class ReplyingLedger(FakeLedger):
             raise CantonClientError(f"Canton returned HTTP 400: {exc}", status_code=400, code="DAML_INTERPRETATION_ERROR") from exc
         offset = len(self.transactions)
         transaction = self.transactions[-1]
-        return {"transaction": {
-            "updateId": f"update-{offset}",
-            "commandId": options["command_id"],
-            "offset": offset,
-            "synchronizerId": "sync::test",
-            "effectiveAt": transaction["effectiveAt"],
-            "events": transaction["events"],
-        }}
+        # Canton's update stream carries these fields too, and reconcile_request reads them there.
+        transaction.update(updateId=f"update-{offset}", commandId=options["command_id"], offset=offset, synchronizerId="sync::test")
+        return {"transaction": dict(transaction)}
 
 
 class CommitThenTimeoutLedger(ReplyingLedger):
     """Commits the ledger mutation, then loses the HTTP response once."""
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, cash_quantity: str = "500.0000000000") -> None:
+        super().__init__(cash_quantity)
         self.timeout_next = False
 
     def exercise(self, template_name: str, contract_id: str, choice: str, argument: dict[str, Any], **options: Any) -> dict[str, Any]:
@@ -72,8 +67,8 @@ class CommitThenTimeoutLedger(ReplyingLedger):
 
 
 @pytest.fixture
-def ledger(request) -> ReplyingLedger:
-    return ReplyingLedger(getattr(request, "param", "500.0000000000"))
+def ledger(request) -> CommitThenTimeoutLedger:
+    return CommitThenTimeoutLedger(getattr(request, "param", "500.0000000000"))
 
 
 @pytest.fixture
@@ -268,6 +263,60 @@ def test_timeout_after_commit_is_reconciled_without_a_second_command(db, monkeyp
         assert second.status_code == 200
         assert second.json()["status"] == "SETTLED"
         assert len(ledger.exercise_calls) == calls_after_timeout
+
+
+@pytest.mark.database
+def test_a_reconciled_approval_records_the_rows_its_lost_reply_would_have(api, db, ledger):  # #94
+    propose(api, "lost-reply")
+    ledger.timeout_next = True  # Canton commits the Accept, but its reply is lost
+    first = post(api, "/api/trades/lost-reply/approve", "BankB", "approve-lost-reply")
+    assert (first.status_code, first.json()["errorCode"]) == (502, "E_LEDGER_ERROR")
+
+    retry = post(api, "/api/trades/lost-reply/approve", "BankB", "approve-lost-reply")
+    assert retry.json() == {"ok": True, "tradeId": "lost-reply", "status": "SETTLED", "replayed": False}
+    assert ledger.exercise_calls.count(("TradeProposal", "Accept")) == 1
+
+    trades, log, audit = stored(db)
+    [trade] = trades
+    assert (trade.status, trade.settle_update_id) == ("SETTLED", "update-2")
+    assert trade.settled_at == datetime(2026, 12, 15, 0, 0, 2, tzinfo=timezone.utc)
+    assert [(row.step, row.outcome, row.update_id, row.notional) for row in log] == [
+        ("PROPOSE", "COMMITTED", "update-1", Decimal(0)),
+        ("APPROVE", "COMMITTED", "update-2", Decimal(500)),
+    ]
+    assert log[1].command_id == main.command_id("approve-lost-reply", B, "APPROVE")
+    assert audit_summary(audit)[1:] == [
+        (B, "APPROVE", "lost-reply", "E_LEDGER_ERROR", 502),
+        (B, "APPROVE", "lost-reply", "OK", 200),
+    ]
+    assert audit[2].detail["reconciled"] is True
+    assert audit[2].detail["commandId"] == log[1].command_id
+    assert key_record(db, B, "approve-lost-reply").processing_state == "COMPLETED"
+
+    replay = post(api, "/api/trades/lost-reply/approve", "BankB", "approve-lost-reply")
+    assert replay.json() == {**retry.json(), "replayed": True}
+
+
+@pytest.mark.database
+def test_a_reconciled_proposal_records_its_rows(api, db, ledger):  # #94
+    body = {"buyer": "BankB", "bonds": "100", "cash": "500", "tradeId": "lost-proposal"}
+    ledger.timeout_next = True
+    first = post(api, "/api/trades", "BankA", "propose-lost-proposal", body)
+    assert (first.status_code, first.json()["errorCode"]) == (502, "E_LEDGER_ERROR")
+
+    retry = post(api, "/api/trades", "BankA", "propose-lost-proposal", body)
+    assert retry.status_code == 200, retry.text
+    assert (retry.json()["tradeId"], retry.json()["status"]) == ("lost-proposal", "PENDING_APPROVAL")
+    assert ledger.exercise_calls.count(("BondHolding", "ProposeTrade")) == 1
+
+    trades, log, audit = stored(db)
+    assert [(trade.trade_id, trade.status, trade.proposal_cid) for trade in trades] == [("lost-proposal", "PENDING_APPROVAL", "proposal-lost-proposal")]
+    assert [(row.step, row.outcome, row.update_id) for row in log] == [("PROPOSE", "COMMITTED", "update-1")]
+    assert audit_summary(audit) == [
+        (A, "PROPOSE", "lost-proposal", "E_LEDGER_ERROR", 502),
+        (A, "PROPOSE", "lost-proposal", "OK", 200),
+    ]
+    assert audit[1].detail["reconciled"] is True
 
 
 @pytest.mark.database

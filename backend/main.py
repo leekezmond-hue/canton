@@ -603,7 +603,8 @@ def reconcile_request(record: RequestRecord, action: str, trade_id: str) -> Opti
         transactions = client().updates(record.actor)
     except CantonClientError as exc:
         raise ApiErrorException(502, "E_LEDGER_ERROR", f"The previous request outcome is still uncertain: {exc}") from exc
-    if not any(item.get("commandId") == record.idempotency_command_id for item in transactions):
+    committed = next((item for item in transactions if item.get("commandId") == record.idempotency_command_id), None)
+    if committed is None:
         raise ApiErrorException(502, "E_LEDGER_ERROR", "The previous request outcome is still uncertain. Retry with the same Idempotency-Key.")
     trade = find_trade(record.actor, trade_id)
     expected = {
@@ -614,6 +615,15 @@ def reconcile_request(record: RequestRecord, action: str, trade_id: str) -> Opti
     }[action]
     if trade.status != expected:
         raise ApiErrorException(502, "E_LEDGER_ERROR", "Canton recorded the command, but its resulting trade state is not available yet.")
+    # The update stream holds the committed transaction, with the update id, offset and
+    # effectiveAt that the lost reply had, so the request writes the same rows as one
+    # that got its reply the first time.
+    record.command = LedgerCommand(
+        action, record.actor, record.idempotency_command_id, trade_id,
+        cash_amount=trade.cash_amount, cash_instrument=trade.cash_instrument,
+    )
+    record.reply = {"transaction": committed}
+    record.detail["reconciled"] = True
     record.trade = trade
     if action == "PROPOSE":
         response: dict[str, Any] = trade_response(trade).model_dump()

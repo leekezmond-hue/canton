@@ -14,7 +14,8 @@ from decimal import Decimal
 
 import pytest
 
-from backend.tests.test_api_recording import audit_summary, post, stored
+from backend.canton_client import CantonClientError
+from backend.tests.test_api_recording import audit_summary, key_record, post, stored
 from backend.tests.test_canton_integration import (  # noqa: F401 (integration is a fixture)
     IntegrationContext,
     _holdings,
@@ -199,6 +200,45 @@ def test_a_replay_settles_once_and_a_reused_key_is_refused(ctx, db):  # F5
         (p.bank_b, "REJECT", trade_id, "E_DUPLICATE_REQUEST", 409),
     ]
     assert audit[2].detail["replayed"] is True
+
+
+def test_an_approval_whose_reply_is_lost_is_reconciled_and_recorded(ctx, db, monkeypatch):  # #94
+    p = ctx.parties
+    _seed(ctx)
+    trade_id = _propose(ctx)
+    key = f"approve-lost-reply-{trade_id}"
+    exercise = ctx.ledger.exercise
+
+    def commit_then_lose_the_reply(*args, **kwargs):
+        exercise(*args, **kwargs)
+        raise CantonClientError("Canton request timed out")
+
+    monkeypatch.setattr(ctx.ledger, "exercise", commit_then_lose_the_reply)
+    first = post(ctx.api, f"/api/trades/{trade_id}/approve", "BankB", key)
+    assert (first.status_code, first.json()["errorCode"]) == (502, "E_LEDGER_ERROR")
+    monkeypatch.setattr(ctx.ledger, "exercise", exercise)
+
+    retry = post(ctx.api, f"/api/trades/{trade_id}/approve", "BankB", key)
+    assert retry.json() == {"ok": True, "tradeId": trade_id, "status": "SETTLED", "replayed": False}
+    assert any(item["instrument"] == "MOCK-CASH" and item["amount"] == "500.0000000000" for item in _holdings(ctx, "BankA"))
+
+    trades, log, audit = stored(db)
+    [trade] = trades
+    proposed, approved = log
+    assert [(row.step, row.outcome) for row in log] == [("PROPOSE", "COMMITTED"), ("APPROVE", "COMMITTED")]
+    assert approved.ledger_offset > proposed.ledger_offset
+    assert (approved.notional, approved.synchronizer_id) == (Decimal(500), proposed.synchronizer_id)
+    assert {"TradeProposal", "BondHolding", "CashHolding"} <= set(approved.archived_templates)
+    assert (trade.status, trade.settle_update_id) == ("SETTLED", approved.update_id)
+    settled_at = ctx.api.get(f"/api/trades/{trade_id}", headers={"X-Dev-Party": "BankB"}).json()["settledAt"]
+    assert trade.settled_at == datetime.fromisoformat(settled_at.replace("Z", "+00:00"))
+    assert audit_summary(audit)[1:] == [
+        (p.bank_b, "APPROVE", trade_id, "E_LEDGER_ERROR", 502),
+        (p.bank_b, "APPROVE", trade_id, "OK", 200),
+    ]
+    assert audit[2].detail["reconciled"] is True
+    assert audit[2].detail["commandId"] == approved.command_id
+    assert key_record(db, p.bank_b, key).processing_state == "COMPLETED"
 
 
 def test_reserved_bonds_cannot_be_proposed_again(ctx, db):  # F6 through the API
