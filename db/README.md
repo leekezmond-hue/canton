@@ -154,7 +154,7 @@ When `DATABASE_URL` is set, the API opens the database at startup and records ev
 DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-- **No `DATABASE_URL`:** the API runs as before and records nothing. It logs a warning at startup.
+- **No `DATABASE_URL`:** the API records nothing and logs a warning at startup. Since PR #92 it also keeps its idempotency keys here, so every `POST` returns `503` without the database, unless `CANTON_MEMORY_IDEMPOTENCY_FALLBACK=true` is set for local development. Reads still work.
 - **PostgreSQL unreachable at startup:** if `DATABASE_URL` is set but PostgreSQL does not accept a connection within 10 seconds, the API stops with an error rather than running without its audit trail.
 - **A write fails later:** the error is logged and the API still returns the ledger's result, because the ledger is the source of truth. None of that request's rows are stored.
 - **Sandbox restarts:** clear the tables whenever you restart the sandbox, for example with `scripts/reset_demo.sh` (see below). Otherwise a trade id reused after the restart can meet the old trade's row. If that trade was already closed, the write fails and none of that request's rows are stored.
@@ -217,7 +217,8 @@ bash scripts/reset_demo.sh f2     # F2 variant: BankB starts with 400 MOCK-CASH
 - It refuses a sandbox that has already been set up, rather than issuing a second set of starting holdings.
 - It then empties `audit_events`, `transaction_log`, `trades` and `idempotency_keys` if the docker compose database is running, and runs `scripts/setup_canton.sh`.
 - Setup writes the new party ids to the state file. The API reads that file on every request, so it does not need a restart.
-- Like the setup script, it needs bash, curl and jq.
+- Last, it runs `scripts/setup_demo_auth.py --force` and prints new `BankA_TOKEN` and `BankB_TOKEN` values. The old tokens name party ids that the restarted sandbox no longer has, so the API answers them with `503`. The API reads the credentials file on every request too.
+- It needs bash, curl and jq, like the setup script, and Python 3 for the tokens. It uses `backend/.venv` if it exists and otherwise `python3` or `python`; set `PYTHON` to choose another. If no Python works, it says so and exits with code 1 after the ledger and database are reset, and the tokens can be made with `python3 scripts/setup_demo_auth.py --force`.
 
 To empty the tables without touching the ledger:
 

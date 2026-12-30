@@ -25,11 +25,15 @@ dpm sandbox --ledger-api-port 6865 --json-api-port 7575 --dar .daml/dist/canton-
 ```
 
 ```bash
-# Terminal 2: on a fresh sandbox, allocate the parties and starting holdings
-bash scripts/setup_canton.sh
+# Terminal 2: PostgreSQL, parties, bearer tokens and FastAPI
 python3 -m venv backend/.venv
 backend/.venv/bin/python -m pip install -r backend/requirements.txt
-backend/.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
+cp .env.example .env               # first time only, then set POSTGRES_PASSWORD in .env
+docker compose up -d --wait db
+bash scripts/setup_canton.sh       # on a fresh sandbox; after a restart, run scripts/reset_demo.sh instead
+python3 scripts/setup_demo_auth.py # prints BankA_TOKEN and BankB_TOKEN
+DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton \
+  backend/.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 ```bash
@@ -40,8 +44,23 @@ npm run dev
 ```
 
 Open http://127.0.0.1:5173. The label should say **FastAPI · Local Canton**.
-PostgreSQL is optional for this frontend workflow. Configure `DATABASE_URL` as
-in the backend guide to record requests; holdings still come from Canton.
+When the dashboard asks for a bearer token, paste the value of `BankA_TOKEN` or
+`BankB_TOKEN` to act as that bank. The tokens expire after 24 hours; run
+`python3 scripts/setup_demo_auth.py --force` to replace them.
+
+FastAPI needs PostgreSQL for every state-changing request, because it keeps
+the idempotency keys there. Without `DATABASE_URL`, proposals, approvals,
+rejections and withdrawals return `503`, while reads still work. A database
+created before migration `005` needs it applied by hand, as "Migrations" in
+[db/README.md](../db/README.md) describes. Holdings still come from Canton.
+
+`setup_demo_auth.py` and FastAPI both default to
+`canton-settlement-credentials.json` in the system temp folder. If you set
+`CANTON_CREDENTIALS_FILE` for one of them, set the same value for the other.
+
+After restarting the sandbox, run `bash scripts/reset_demo.sh` instead of
+`setup_canton.sh`. A restart gives the parties new ids, so the script also
+empties the tables and makes new tokens.
 
 To verify the identity route independently:
 

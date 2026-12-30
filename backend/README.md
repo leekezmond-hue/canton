@@ -164,11 +164,20 @@ actual party IDs and DAR package ID to its temporary state file. Set
 `CANTON_SETUP_CASH=400.0` to give BankB 400 `MOCK-CASH` instead, for the F2
 variant.
 
-Start FastAPI from the repository root:
+FastAPI keeps the idempotency keys in PostgreSQL, so every `POST` needs the
+database. Start it as `db/README.md` describes (`docker compose up -d --wait db`
+after copying `.env.example` to `.env`), then start FastAPI from the repository
+root with `DATABASE_URL`:
 
 ```bash
-backend/.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
+DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton \
+  backend/.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
 ```
+
+Without `DATABASE_URL`, reads work but every `POST` returns `503`, unless
+`CANTON_MEMORY_IDEMPOTENCY_FALLBACK=true` is set for local development. A
+database created before migration `005` needs it applied by hand, as
+"Migrations" in `db/README.md` describes.
 
 Swagger UI is available at [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs).
 The Ledger API schema used by the client is available at
@@ -355,7 +364,9 @@ bond and BankB cash, rerunning setup can issue another `100 MOCK-BOND` and
 active mock-asset supply. Starting a fresh in-memory sandbox removes all
 ledger state. To return to the starting state, restart the sandbox and run
 `bash scripts/reset_demo.sh` (or `bash scripts/reset_demo.sh f2`), which also
-clears the PostgreSQL tables; see "Reset the demo" in `db/README.md`.
+clears the PostgreSQL tables and generates new bearer tokens, because the
+restarted sandbox gives the parties new ids. See "Reset the demo" in
+`db/README.md`.
 
 ## Errors
 

@@ -181,7 +181,8 @@ JSON Ledger API v2 endpoints used:
 - `transaction_log` has one row per command submitted to the ledger, committed or rejected. A request the backend refuses before submitting (F2 and F6 through the API, F4, F5) sends nothing to the network, so it gets an `audit_events` row only, with no `transaction_log` row and no fee.
 - A command counts as rejected when Canton answers with an HTTP 4xx. A timeout, a lost connection or a 5xx gets no `transaction_log` row, because the command may still have committed.
 - Record the error code and HTTP status the backend actually returns, so the log stays correct if the error handling changes (#52).
-- Recording never changes the API's answer. Without `DATABASE_URL` nothing is recorded, and when a write fails the error is logged and the API still returns the ledger's result.
+- Recording never changes the API's answer: when a write fails, the error is logged and the API still returns the ledger's result.
+- `DATABASE_URL` is required for state-changing requests, because the idempotency keys are kept in PostgreSQL (#51). Without it, every `POST` returns `503` unless `CANTON_MEMORY_IDEMPOTENCY_FALLBACK=true`, and nothing is recorded. Reads work either way.
 - Store full party ids; derive the short name from the part before `::` when exporting.
 - A trade's settlement time is the `effectiveAt` of its `Accept` transaction.
 - `notional` is the cash moved, so only a committed `APPROVE` has one, and `currency` names its unit (`MOCK-CASH`, not USD).
@@ -239,21 +240,21 @@ cd daml && dpm build && dpm test
 # Development sandbox, from daml/ (keep it running)
 dpm sandbox --ledger-api-port 6865 --json-api-port 7575 --dar .daml/dist/canton-settlement-0.1.0.dar
 
-# Parties and starting holdings, from the repo root (needs bash, curl and jq)
+# PostgreSQL (FastAPI needs it for every POST)
+cp .env.example .env    # then set POSTGRES_PASSWORD
+docker compose up -d --wait db
+
+# Parties, starting holdings and bearer tokens, from the repo root (needs bash, curl, jq and Python 3)
 bash scripts/setup_canton.sh
-bash scripts/reset_demo.sh       # after restarting the sandbox: also empties the PostgreSQL tables; add f2 for the F2 variant
+python3 scripts/setup_demo_auth.py   # prints BankA_TOKEN and BankB_TOKEN for the dashboard; tokens last 24 hours, --force replaces them
+bash scripts/reset_demo.sh       # after restarting the sandbox: also empties the PostgreSQL tables and makes new tokens; add f2 for the F2 variant
 
 # Backend, Python 3.11+
 cd backend && python3.11 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
-backend/.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload   # from the repo root; Swagger UI at /docs
-DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000   # also records requests in PostgreSQL
+DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload   # from the repo root; Swagger UI at /docs; without DATABASE_URL every POST returns 503
 backend/.venv/bin/pytest -q                                                         # Canton and PostgreSQL tests are skipped
 TEST_DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/pytest -q -m database   # uses its own schema, then drops it
 DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/python -m backend.export --out transaction_log.csv   # research export; --format json for JSON
-
-# PostgreSQL
-cp .env.example .env    # then set POSTGRES_PASSWORD
-docker compose up -d --wait db
 
 # Frontend, Node 24
 cd frontend && npm install && npm run dev
@@ -263,8 +264,8 @@ cd frontend && npm test
 - The sandbox needs an OpenJDK build such as Temurin 17 in `JAVA_HOME`. Under Oracle's JDK every ledger command fails with HTTP 500 (see `backend/README.md`).
 - If the sandbox's internal ports clash, use the longer command in `backend/README.md`.
 - Integration tests change ledger state, so they run against a separate sandbox on port 7576, never 7575. See `backend/README.md`.
-- The sandbox keeps its state until it restarts, and a restart wipes every party and contract. After a restart, run `reset_demo.sh`, or `setup_canton.sh` if you do not use PostgreSQL. Running setup again without a restart can issue extra starting holdings, so `reset_demo.sh` refuses a sandbox that has already been set up.
-- On Windows, run the shell commands in Git Bash or WSL. A Windows virtual environment keeps its programs in `.venv/Scripts/` instead of `.venv/bin/`, and `requirements.txt` skips `uvloop` there because it does not support Windows.
+- The sandbox keeps its state until it restarts, and a restart wipes every party and contract. After a restart, run `reset_demo.sh`. It also makes new bearer tokens, because the old ones name party ids that no longer exist and FastAPI answers them with `503`. Running setup again without a restart can issue extra starting holdings, so `reset_demo.sh` refuses a sandbox that has already been set up.
+- On Windows, run the shell commands in Git Bash or WSL. A Windows virtual environment keeps its programs in `.venv/Scripts/` instead of `.venv/bin/`, and `requirements.txt` skips `uvloop` there because it does not support Windows. If `python3` only points to the Microsoft Store, use `python` instead.
 
 ## Rules for working in this repo
 
