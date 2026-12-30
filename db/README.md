@@ -187,6 +187,8 @@ The columns follow `transaction_log`, plus `created_count` and `archived_count`.
 | `measurement_source` | `calibrated` (`false` means estimated) |
 | `extraTrafficPrice`, `amuletPrice` | `traffic_price_usd_per_mb`, `cc_price_usd` |
 
+`samples/transaction_log.csv` is this export from one run of every demo case. `backend/sample_run.py` makes it, labels each trade's rows with its case in `scenario` (the API leaves the column empty) and checks the rows against the ledger. `samples/README.md` explains the run.
+
 ## Migrations
 
 Files in `db/migrations/` run in name order, once, when the `pgdata` volume is first created. A new migration does not run on a database that already exists. If your database was created before `002`, `003`, `004` or `005` were merged, either apply the missing ones by hand, in order:
