@@ -17,9 +17,9 @@ from fastapi.testclient import TestClient
 import psycopg
 import pytest
 
-from backend import main
+from backend import idempotency, main, recording
 from backend.canton_client import CantonClientError
-from backend.db import list_audit_events, list_trades, list_transaction_log
+from backend.db import get_idempotency_record, list_audit_events, list_trades, list_transaction_log
 from backend.tests.test_api import A, B, BOND_ISSUER, CASH_ISSUER, FakeLedger, FakeSettings, propose
 
 
@@ -94,6 +94,25 @@ def post(api: TestClient, path: str, party: Optional[str], key: Optional[str], b
 def stored(db) -> tuple[list[Any], list[Any], list[Any]]:
     with db.transaction() as conn:
         return list_trades(conn), list_transaction_log(conn), list_audit_events(conn)
+
+
+def key_record(db, party: str, key: str) -> Any:
+    with db.transaction() as conn:
+        return get_idempotency_record(conn, party, key)
+
+
+def fail_once(function: Any, error: Exception) -> Any:
+    """Wrap ``function`` so that its first call raises ``error`` and later calls run it."""
+
+    calls: list[None] = []
+
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        if not calls:
+            calls.append(None)
+            raise error
+        return function(*args, **kwargs)
+
+    return wrapper
 
 
 def audit_summary(events: list[Any]) -> list[tuple[str, str, Optional[str], str, Optional[int]]]:
@@ -310,6 +329,41 @@ def test_closing_a_trade_proposed_while_recording_was_off_adds_its_row(api, db):
     trades, log, _ = stored(db)
     assert [(trade.trade_id, trade.status, trade.settle_update_id) for trade in trades] == [("unrecorded", "SETTLED", "update-2")]
     assert [row.step for row in log] == ["APPROVE"]
+
+
+@pytest.mark.database
+def test_a_failed_row_write_still_stores_the_idempotency_result(api, db, monkeypatch, caplog):  # #96
+    propose(api, "row-failure")
+    monkeypatch.setattr(recording, "insert_audit_event", fail_once(recording.insert_audit_event, RuntimeError("audit row failed")))
+    first = post(api, "/api/trades/row-failure/approve", "BankB", "approve-row-failure")
+    assert first.json() == {"ok": True, "tradeId": "row-failure", "status": "SETTLED", "replayed": False}
+    assert "Could not record the APPROVE request (outcome OK, trade row-failure)" in caplog.text
+
+    # None of the approval's rows are stored, but its idempotency result is.
+    trades, log, audit = stored(db)
+    assert [trade.status for trade in trades] == ["PENDING_APPROVAL"]
+    assert [row.step for row in log] == ["PROPOSE"]
+    assert [event.action for event in audit] == ["PROPOSE"]
+    key = key_record(db, B, "approve-row-failure")
+    assert (key.processing_state, key.http_status, key.response) == ("COMPLETED", 200, first.json())
+
+    retry = post(api, "/api/trades/row-failure/approve", "BankB", "approve-row-failure")
+    assert (retry.status_code, retry.json()) == (200, {**first.json(), "replayed": True})
+
+
+@pytest.mark.database
+def test_a_failed_idempotency_update_still_stores_the_rows(api, db, monkeypatch, caplog):  # #96
+    propose(api, "key-failure")
+    monkeypatch.setattr(idempotency, "update_idempotency_result", fail_once(idempotency.update_idempotency_result, LookupError("not the owner")))
+    response = post(api, "/api/trades/key-failure/approve", "BankB", "approve-key-failure")
+    assert response.json()["status"] == "SETTLED"
+    assert "Could not store the idempotency result of the APPROVE request (outcome OK, trade key-failure)" in caplog.text
+
+    trades, log, audit = stored(db)
+    assert [trade.status for trade in trades] == ["SETTLED"]
+    assert [row.step for row in log] == ["PROPOSE", "APPROVE"]
+    assert audit_summary(audit)[-1] == (B, "APPROVE", "key-failure", "OK", 200)
+    assert key_record(db, B, "approve-key-failure").processing_state == "PROCESSING"
 
 
 def test_idempotency_database_failure_fails_closed_before_ledger_submission(monkeypatch, caplog):

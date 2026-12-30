@@ -156,7 +156,7 @@ DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/
 
 - **No `DATABASE_URL`:** the API records nothing and logs a warning at startup. Since PR #92 it also keeps its idempotency keys here, so every `POST` returns `503` without the database, unless `CANTON_MEMORY_IDEMPOTENCY_FALLBACK=true` is set for local development. Reads still work.
 - **PostgreSQL unreachable at startup:** if `DATABASE_URL` is set but PostgreSQL does not accept a connection within 10 seconds, the API stops with an error rather than running without its audit trail.
-- **A write fails later:** the error is logged and the API still returns the ledger's result, because the ledger is the source of truth. None of that request's rows are stored.
+- **A write fails later:** the error is logged and the API still returns the ledger's result, because the ledger is the source of truth. None of that request's rows are stored, but its idempotency result still is, because it is written in a separate savepoint of the same transaction. A retry with the same key then replays the answer instead of getting `409 E_REQUEST_IN_PROGRESS`. When storing the idempotency result fails instead, the rows are kept.
 - **Sandbox restarts:** clear the tables whenever you restart the sandbox, for example with `scripts/reset_demo.sh` (see below). Otherwise a trade id reused after the restart can meet the old trade's row. If that trade was already closed, the write fails and none of that request's rows are stored.
 
 ## Export for the research note
