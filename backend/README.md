@@ -71,12 +71,21 @@ SHA-256 request fingerprint and deterministic Canton `commandId`. Only the
 reservation owner may submit the command. An identical completed retry returns
 the stored result with `replayed: true`; a conflicting body or operation returns
 `409 E_DUPLICATE_REQUEST`. A concurrent retry returns `409 E_REQUEST_IN_PROGRESS`
-and can safely retry with the same key.
+and can safely retry with the same key. The reservation's lease lasts 120
+seconds, longer than the slowest request, so a worker that stops in the middle
+of a request holds its key for up to that long.
 
 Reservations use `PROCESSING`, `COMPLETED`, `FAILED` and `UNCERTAIN` states.
-Timeouts and lost responses become `UNCERTAIN`; retries reconcile the original
-command ID against Canton and never blindly submit a second command. PostgreSQL
-is authoritative across restarts and workers.
+`FAILED` stores a refusal (a 4xx) and is replayed like a completed result.
+Timeouts, lost responses and Canton's `DUPLICATE_COMMAND` answer leave the key
+`UNCERTAIN`. A retry with the key then looks for its command ID in Canton's
+update stream. If the command committed, the retry answers from that
+transaction and records it. If not, the retry submits the command again with
+the same command ID; Canton refuses a second copy of a command it already has,
+or one whose contract the first copy consumed, so a trade cannot settle twice.
+Any other server error (5xx) also leaves the key `UNCERTAIN`, so a retry runs
+the request again instead of replaying the error. PostgreSQL is authoritative
+across restarts and workers.
 
 ## Environment configuration
 

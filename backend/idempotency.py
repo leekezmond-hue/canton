@@ -41,9 +41,15 @@ class IdempotencyUnavailable(RuntimeError):
 
 
 class IdempotencyCoordinator:
-    """Reserve keys and manage their state transitions without duplicate submits."""
+    """Reserve keys and manage their state transitions without duplicate submits.
 
-    def __init__(self, database: Optional[Database], memory_store: Any, *, lease_seconds: int = 30) -> None:
+    A retry that finds the lease expired takes the key over, so the lease must
+    outlast a request. An approval makes at most 11 Canton HTTP calls with a 10
+    second timeout each, so the lease is 120 seconds. A worker that stops in
+    the middle of a request leaves its key in progress for that long.
+    """
+
+    def __init__(self, database: Optional[Database], memory_store: Any, *, lease_seconds: int = 120) -> None:
         self.database = database
         self.memory_store = memory_store
         self.lease_seconds = lease_seconds
@@ -81,7 +87,9 @@ class IdempotencyCoordinator:
                 return self._reservation_from_record(
                     conn, record, created, party, key, owner, request_hash=request_hash, action=action, command_id=command_id,
                 )
-        except (psycopg.OperationalError, psycopg.InterfaceError) as exc:
+        # Any database error, such as UndefinedColumn when migration 005 is missing, and the
+        # LookupError from reserve_idempotency_record, means the key was not reserved.
+        except (psycopg.Error, LookupError) as exc:
             raise IdempotencyUnavailable("PostgreSQL could not reserve the idempotency key") from exc
 
     def _reservation_from_record(

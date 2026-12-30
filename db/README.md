@@ -133,21 +133,23 @@ multi-worker-safe and must not be used in shared deployments.
 
 ## Recording from the API
 
-When `DATABASE_URL` is set, the API opens the database at startup and records every `POST` to `/api/trades`, `/approve` and `/reject` (and their old `/settlements` paths) once its outcome is known. `backend/recording.py` writes the rows for one request in one transaction:
+When `DATABASE_URL` is set, the API opens the database at startup and records every `POST` to `/api/trades`, `/approve`, `/reject` and `/withdraw` (and their old `/settlements` paths) once its outcome is known. `backend/recording.py` writes the rows for one request in one transaction:
 
 | What happened | `trades` | `transaction_log` | `audit_events` |
 | --- | --- | --- | --- |
 | A proposal commits | New row, `PENDING_APPROVAL` | `COMMITTED` row | `OK`, 200 |
 | An approval commits | `SETTLED`, with the `Accept` transaction's update id and `effectiveAt` | `COMMITTED` row with the notional | `OK`, 200 |
-| A rejection commits | `REJECTED` | `COMMITTED` row | `OK`, 200 |
+| A rejection or withdrawal commits | `REJECTED` or `WITHDRAWN` | `COMMITTED` row | `OK`, 200 |
 | Canton refuses the command (an HTTP 4xx, such as F2 with a named cash holding that is too small) | Unchanged | `REJECTED` row with the error code and no traffic | The error code and status |
 | The backend refuses before submitting (F2 and F6 through the API, F4, F5, a missing key or party) | Unchanged | None | The error code and status |
 | A timeout, a lost connection or a 5xx from Canton | Unchanged | None, because the command may still have committed | `E_LEDGER_ERROR`, 502 |
+| A retry with the same key finds that the command committed after all | As for a reply that arrived | `COMMITTED` row, built from the transaction in Canton's update stream | `OK`, 200, with `"reconciled": true` in `detail` |
 | An identical retry with the same key (F5) | Unchanged | None | `OK`, 200, with `"replayed": true` in `detail` |
 
 - `audit_events.actor` is the calling bank's full party id, or `anonymous` when `X-Dev-Party` is missing or names no bank. In that case `detail.devParty` keeps the header's value.
 - `audit_events.detail` holds the request body, the Canton `commandId` when a command was submitted, and the error message when the request was refused.
 - An approval or rejection of a trade that has no row yet, because it was proposed while recording was off, adds the row with its final status.
+- A ledger update gets one `transaction_log` row. A retry that reconciles a command does not log it again when the request that submitted it already did, which happens when that request got Canton's reply but failed afterwards.
 - Reads (`GET`) are not recorded, and neither are requests that fail FastAPI's own validation (the `422 {"detail": [...]}` responses).
 
 ```bash
@@ -156,7 +158,7 @@ DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/
 
 - **No `DATABASE_URL`:** the API records nothing and logs a warning at startup. Since PR #92 it also keeps its idempotency keys here, so every `POST` returns `503` without the database, unless `CANTON_MEMORY_IDEMPOTENCY_FALLBACK=true` is set for local development. Reads still work.
 - **PostgreSQL unreachable at startup:** if `DATABASE_URL` is set but PostgreSQL does not accept a connection within 10 seconds, the API stops with an error rather than running without its audit trail.
-- **A write fails later:** the error is logged and the API still returns the ledger's result, because the ledger is the source of truth. None of that request's rows are stored.
+- **A write fails later:** the error is logged and the API still returns the ledger's result, because the ledger is the source of truth. None of that request's rows are stored, but its idempotency result still is, because it is written in a separate savepoint of the same transaction. A retry with the same key then replays the answer instead of getting `409 E_REQUEST_IN_PROGRESS`. When storing the idempotency result fails instead, the rows are kept.
 - **Sandbox restarts:** clear the tables whenever you restart the sandbox, for example with `scripts/reset_demo.sh` (see below). Otherwise a trade id reused after the restart can meet the old trade's row. If that trade was already closed, the write fails and none of that request's rows are stored.
 
 ## Export for the research note
