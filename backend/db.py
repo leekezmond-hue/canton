@@ -217,6 +217,14 @@ def list_transaction_log(conn: Connection, trade_id: Optional[str] = None) -> li
     )
 
 
+def set_transaction_log_scenario(conn: Connection, trade_id: str, scenario: str) -> int:
+    """Label a trade's rows with the demo case they belong to. The API leaves ``scenario`` empty."""
+
+    return conn.execute(
+        "UPDATE transaction_log SET scenario = %s WHERE trade_id = %s", (scenario, trade_id)
+    ).rowcount
+
+
 # ---------------------------------------------------------------------------
 # idempotency_keys
 # ---------------------------------------------------------------------------

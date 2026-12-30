@@ -175,7 +175,7 @@ JSON Ledger API v2 endpoints used:
 
 ## Database and logging (Data/Integration)
 
-`db/migrations/` creates `trades`, `audit_events` and `transaction_log` (`001`), `idempotency_keys` (`002`) and its processing states and leases (`005`). `003` stores column comments that match the backend, because merged migrations are never edited, and `004` adds `currency` and `synchronizer_id` to `transaction_log` for the research export. `backend/db_models.py` has a Pydantic model for each table's rows and `backend/db.py` has one function per read or write; each write takes an open connection, so the writes for one ledger result can share a transaction. `backend/transaction_logger.py` builds a `transaction_log` row from the ledger's reply or the returned error code, with the estimate from `backend/fee_model.py` (#30). `backend/export.py` writes `transaction_log` as CSV or JSON for the research note, with short party names (#32). `backend/recording.py` connects the API to them (#43): every `POST` to `/api/trades`, `/approve` or `/reject` reserves its key before submission and writes its `trades`, `transaction_log`, `audit_events` and completed idempotency result in one completion transaction once its outcome is known. `db/README.md` lists the rows each outcome writes. Memory fallback is explicit local development only.
+`db/migrations/` creates `trades`, `audit_events` and `transaction_log` (`001`), `idempotency_keys` (`002`) and its processing states and leases (`005`). `003` stores column comments that match the backend, because merged migrations are never edited, and `004` adds `currency` and `synchronizer_id` to `transaction_log` for the research export. `backend/db_models.py` has a Pydantic model for each table's rows and `backend/db.py` has one function per read or write; each write takes an open connection, so the writes for one ledger result can share a transaction. `backend/transaction_logger.py` builds a `transaction_log` row from the ledger's reply or the returned error code, with the estimate from `backend/fee_model.py` (#30). `backend/export.py` writes `transaction_log` as CSV or JSON for the research note, with short party names (#32). `backend/recording.py` connects the API to them (#43): every `POST` to `/api/trades`, `/approve` or `/reject` reserves its key before submission and writes its `trades`, `transaction_log`, `audit_events` and completed idempotency result in one completion transaction once its outcome is known. `db/README.md` lists the rows each outcome writes. Memory fallback is explicit local development only. `backend/sample_run.py` sends every demo case through the API on a freshly reset sandbox, fills `scenario`, writes `samples/` and checks the rows against Canton's update stream, the audit trail and the fee model (#59, #72).
 
 - Write a row only after the ledger command's result is known.
 - `transaction_log` has one row per command submitted to the ledger, committed or rejected. A request the backend refuses before submitting (F2 and F6 through the API, F4, F5) sends nothing to the network, so it gets an `audit_events` row only, with no `transaction_log` row and no fee.
@@ -218,6 +218,7 @@ backend/fee_model.py              fee estimate per ledger command (docs/fee-assu
 backend/transaction_logger.py     transaction_log rows from ledger replies
 backend/export.py                 CSV and JSON export of transaction_log for the research note
 backend/recording.py              records each state-changing API request in PostgreSQL
+backend/sample_run.py             runs every demo case through the API, writes samples/ and checks the rows
 backend/tests/                    pytest: API, client and model tests, plus Canton tests (marker `integration`) and PostgreSQL tests (marker `database`)
 db/migrations/                    SQL schema, applied on the database's first start (see db/README.md)
 frontend/                         React + TypeScript dashboard; the mock adapter is in src/mocks/
@@ -226,10 +227,9 @@ scripts/reset_demo.sh             on a restarted sandbox: empties the PostgreSQL
 docs/api-contract.md              current interface between Daml, FastAPI and React
 docs/specifications/              the build plan
 docs/fee-assumptions.md           fee model parameters with sources and dates
+samples/                          settlements.json and transaction_log.csv from one recorded sandbox run (see samples/README.md)
 docker-compose.yml                PostgreSQL
 ```
-
-Planned: `samples/` (`settlements.json`, and `transaction_log.csv` written by `backend/export.py` from a recorded sandbox run).
 
 ## Commands
 
@@ -255,6 +255,7 @@ DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/
 backend/.venv/bin/pytest -q                                                         # Canton and PostgreSQL tests are skipped
 TEST_DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/pytest -q -m database   # uses its own schema, then drops it
 DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/python -m backend.export --out transaction_log.csv   # research export; --format json for JSON
+BankA_TOKEN=<token> BankB_TOKEN=<token> DATABASE_URL=postgresql://canton:<password>@127.0.0.1:5432/canton backend/.venv/bin/python -m backend.sample_run   # with the API running on a freshly reset sandbox: every case, then samples/ and the checks
 
 # Frontend, Node 24
 cd frontend && npm install && npm run dev

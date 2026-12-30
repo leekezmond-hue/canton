@@ -30,6 +30,7 @@ from backend.db import (
     list_transaction_log,
     reserve_idempotency_record,
     save_idempotency_record,
+    set_transaction_log_scenario,
     update_idempotency_result,
     update_trade_status,
 )
@@ -228,6 +229,19 @@ def test_logged_commands_keep_the_research_columns(db):
     assert committed.currency == "MOCK-CASH" and committed.synchronizer_id == "sandbox::1220sync"
     assert committed.notional == Decimal("500") and committed.est_net_cc == Decimal("17.5426920046")
     assert rejected.notional == 0 and rejected.est_net_cc == 0 and rejected.synchronizer_id is None
+
+
+def test_a_trades_rows_can_be_labelled_with_their_scenario(db):
+    for trade_id in ("trade-1", "trade-1", "trade-2"):
+        command = LedgerCommand(step="PROPOSE", acting_party=A, command_id=f"fastapi-{trade_id}", trade_id=trade_id)
+        with db.transaction() as conn:
+            log_command(conn, command, error_code="E_LEDGER_ERROR")
+    with db.transaction() as conn:
+        assert set_transaction_log_scenario(conn, "trade-1", "F2") == 2
+    with db.transaction() as conn:
+        assert [(row.trade_id, row.scenario) for row in list_transaction_log(conn)] == [
+            ("trade-1", "F2"), ("trade-1", "F2"), ("trade-2", None),
+        ]
 
 
 def test_the_export_command_writes_csv_and_json(db, tmp_path, monkeypatch):
