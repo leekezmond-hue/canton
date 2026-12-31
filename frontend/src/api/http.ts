@@ -31,7 +31,7 @@ const date = (value: unknown): string => {
   return result
 }
 const status = (value: unknown): TradeStatus => {
-  if (!['PENDING_APPROVAL', 'SETTLED', 'REJECTED', 'WITHDRAWN'].includes(String(value))) throw new Error('Unexpected trade status.')
+  if (typeof value !== 'string' || !['PENDING_APPROVAL', 'SETTLED', 'REJECTED', 'WITHDRAWN'].includes(value)) throw new Error('Unexpected trade status.')
   return value as TradeStatus
 }
 const failure = (message: string): ApiError => ({ status: 'FAILED', errorCode: 'E_LEDGER_ERROR', message })
@@ -51,9 +51,9 @@ function errorBody(value: unknown, httpStatus: number): ApiError {
     if (typeof body.errorCode === 'string' && Object.hasOwn(errorLabels, body.errorCode) && typeof body.message === 'string') {
       return { status: 'FAILED', errorCode: body.errorCode as ErrorCode, message: body.message }
     }
-    if (Array.isArray(body.detail)) {
+    if (Array.isArray(body.detail) && body.detail.length && body.detail.every(item => item && typeof item === 'object')) {
       const messages = body.detail.slice(0, 5).map(item => {
-        const entry = object(item)
+        const entry = item as ObjectValue
         const field = Array.isArray(entry.loc) ? entry.loc.filter(part => typeof part === 'string' || typeof part === 'number').join('.') : 'request'
         return `${field}: ${typeof entry.msg === 'string' ? entry.msg : 'invalid value'}`
       })
@@ -126,10 +126,21 @@ export function createHttpApi(options: { baseUrl?: string; fetchImpl?: typeof fe
       })
       let body: unknown
       try { body = await response.json() }
-      catch { throw new HttpProblem(failure(`FastAPI returned an unreadable response (HTTP ${response.status}). Check the API URL and backend.`), Boolean(write)) }
+      catch {
+        if (response.status !== 401) throw new HttpProblem(failure(`FastAPI returned an unreadable response (HTTP ${response.status}). Check the API URL and backend.`), Boolean(write))
+      }
+      // A proxy may return an empty 401. Never let an abandoned request sign
+      // the user out of a new session, even when fetch ignores cancellation.
+      if (signal?.aborted) throw new DOMException('Request cancelled', 'AbortError')
+      if (response.status === 401) {
+        const parsed = errorBody(body, 401)
+        const detail: ApiError = { status: 'FAILED', errorCode: 'E_UNAUTHORIZED',
+          message: parsed.errorCode === 'E_UNAUTHORIZED' ? parsed.message : 'Your session ended. Sign in again with a valid bank token.' }
+        options.onAuthError?.(detail.message)
+        throw new HttpProblem(detail)
+      }
       if (!response.ok) {
         const detail = errorBody(body, response.status)
-        if (response.status === 401) options.onAuthError?.(detail.message)
         const retryable = Boolean(write) && (response.status >= 500 || response.status === 408 || (response.status === 409 && detail.errorCode === 'E_REQUEST_IN_PROGRESS'))
         throw new HttpProblem(detail, retryable)
       }
@@ -180,10 +191,17 @@ export function createHttpApi(options: { baseUrl?: string; fetchImpl?: typeof fe
     async propose(command, signal) {
       // Resolve identity before writing. IDs are never inferred from a string prefix.
       let parties: PartyIds
-      try { parties = (await identity(command.bank, signal)).parties }
+      try {
+        const current = await identity(command.bank, signal)
+        if (current.bank !== command.bank) {
+          return { ok: false, beforeSubmit: true, error: { status: 'FAILED', errorCode: 'E_UNAUTHORIZED', message: 'Your bank changed. Refresh your holdings and open a new proposal.' } }
+        }
+        parties = current.parties
+      }
       catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') throw error
-        return { ok: false, error: failure(error instanceof Error ? error.message : 'Could not read the current bank identity.') }
+        if (error instanceof HttpProblem) return { ok: false, beforeSubmit: true, error: error.detail }
+        return { ok: false, beforeSubmit: true, error: failure(error instanceof Error ? error.message : 'Could not read the current bank identity.') }
       }
       try {
         const { request: input } = command

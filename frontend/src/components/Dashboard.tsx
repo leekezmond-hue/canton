@@ -1,15 +1,19 @@
 import { formatAmount, pricePerUnit } from '../lib/amounts.ts'
-import { errorLabels } from '../lib/errors.ts'
+import { TradeError } from './Feedback.tsx'
 import { canAct } from '../lib/trades.ts'
 import type { AuditEvent, Bank, DashboardData, FeeEstimate, TradeAction, TradeStatus } from '../types.ts'
 import { Icon } from './Icon.tsx'
 
 export const bankName = (bank: Bank) => bank === 'BankA' ? 'Bank A' : 'Bank B'
-const statusLabels: Record<TradeStatus, string> = {
+export const statusLabels: Record<TradeStatus, string> = {
   PENDING_APPROVAL: 'Pending approval', SETTLED: 'Settled', REJECTED: 'Rejected', WITHDRAWN: 'Withdrawn',
 }
 const statusClasses: Record<TradeStatus, string> = {
   PENDING_APPROVAL: 'pending', SETTLED: 'settled', REJECTED: 'rejected', WITHDRAWN: 'withdrawn',
+}
+
+export function TradeStatusBadge({ status }: { status: TradeStatus }) {
+  return <span className={`badge ${statusClasses[status]}`}>{statusLabels[status]}</span>
 }
 
 export function BankSelector({ bank, disabled, onChange }: { bank: Bank; disabled: boolean; onChange: (bank: Bank) => void }) {
@@ -37,8 +41,8 @@ export function TradeCard({ data, busy, allowWithdraw = true, onAction }: { data
     <section className="panel" id="trade" aria-labelledby="trade-title" aria-busy={busy}>
       <div className="panel-inner">
         <div className="panel-heading">
-          <div><h2 id="trade-title">Trade proposal</h2><p className="mono">{trade.tradeId}</p></div>
-          <span id="trade-status" tabIndex={-1} role="status" className={`badge ${statusClasses[trade.status]}`}>{statusLabels[trade.status]}</span>
+          <div><h2 id="trade-title">Trade details</h2><p className="mono">{trade.tradeId}</p></div>
+          <span id="trade-status" tabIndex={-1} role="status"><TradeStatusBadge status={trade.status} /></span>
         </div>
         <div className="exchange">
           <div className="party">
@@ -60,16 +64,11 @@ export function TradeCard({ data, busy, allowWithdraw = true, onAction }: { data
           {trade.settledAt && <div><dt>Settled · UTC</dt><dd><time dateTime={trade.settledAt}>{new Date(trade.settledAt).toISOString().replace('T', ' ').replace('Z', '')}</time></dd></div>}
         </dl>
         <p className="atomic-note"><Icon name="shield" />Both assets move together, or neither moves.</p>
-        {lastError && (
-          <div className="error" role="alert">
-            <strong>Action failed · {trade.status === 'PENDING_APPROVAL' ? 'trade still pending' : statusLabels[trade.status].toLowerCase()}</strong>
-            <p>{errorLabels[lastError.errorCode]} {lastError.message}</p><span className="error-code mono">{lastError.errorCode}</span>
-          </div>
-        )}
+        {lastError && <TradeError error={lastError} cashAmount={trade.cashLeg.amount} />}
       </div>
       <div className="action-footer">
         {pending ? <>
-          <p className="action-hint">{buyer ? 'Review the terms before making a decision.' : allowWithdraw ? 'Waiting for Bank B. You can withdraw this proposal.' : 'Waiting for Bank B to approve or reject.'}</p>
+          <p className="action-hint">{buyer ? 'Review the terms before making a decision.' : `Waiting for ${bankName(trade.buyer)} to approve or reject.`}</p>
           <div className="actions">
             {buyer ? <>
               <button type="button" className="btn danger" disabled={busy || !canAct(trade, bank, 'reject')} onClick={() => onAction('reject')}>Reject</button>
@@ -77,7 +76,7 @@ export function TradeCard({ data, busy, allowWithdraw = true, onAction }: { data
             </> : allowWithdraw && <button type="button" className="btn" disabled={busy || !canAct(trade, bank, 'withdraw')} onClick={() => onAction('withdraw')}>Withdraw proposal</button>}
           </div>
         </> : <p className="terminal-note"><Icon name="shield" />
-          {trade.status === 'SETTLED' ? 'Settlement complete. Your holdings have been updated.' : 'Proposal closed. The seller’s bonds are available again.'}
+          {trade.status === 'SETTLED' ? 'Settlement complete. Both assets were transferred.' : 'Proposal closed. The bond reservation was released.'}
         </p>}
       </div>
     </section>
@@ -91,8 +90,8 @@ export function SettlementProgress({ data }: { data: DashboardData }) {
   const settled = trade.status === 'SETTLED'
   const reason = auditEvents.findLast(event => event.action === 'REJECT' && event.outcome === 'OK')?.detail.reason
   const steps = [
-    { title: 'Proposal created', detail: 'Bank A reserved the bonds for this trade.', state: 'done' },
-    { title: pending ? 'Awaiting Bank B' : settled ? 'Bank B approved' : statusLabels[trade.status],
+    { title: 'Proposal created', detail: `${bankName(trade.seller)} reserved the bonds for this trade.`, state: 'done' },
+    { title: pending ? `Awaiting ${bankName(trade.buyer)}` : settled ? `${bankName(trade.buyer)} approved` : statusLabels[trade.status],
       detail: pending ? lastError ? 'The attempt failed. Approval is still pending.' : 'The buyer can approve or reject.' : reason || (settled ? 'The trade terms were accepted.' : trade.status === 'REJECTED' ? 'The buyer rejected the proposal.' : 'The seller withdrew the proposal.'),
       state: pending ? 'active' : 'done' },
     { title: pending ? 'Settlement' : settled ? 'Assets exchanged' : 'Bonds released',

@@ -2,9 +2,9 @@
 
 Context for coding agents (Codex, Claude Code, Cursor, GitHub Copilot and others) and for people working in this repository. Claude Code loads this file through `CLAUDE.md`. If your assistant cannot read the repository, such as the ChatGPT app, paste or upload this file at the start of the conversation. Keep it short and current: update it in the same PR whenever a decision below changes.
 
-Last updated: 17 Dec 2026. The timeline and task split follow the team's master plan as of 17 Dec 2026, except that submission moved from 31 Dec to 6 Jan 2027. The code facts describe `main` after PR #79.
+Frontend updated 1 January 2027. The timeline and task split follow the team's master plan as of 17 Dec 2026, except that submission moved from 31 Dec to 6 Jan 2027.
 
-Frontend update in the tasks #25–28 branch: the mock dashboard starts at **Ready to propose** as Bank A. A form selects a whole owned, unlocked bond holding and a total cash payment, then creates a pending trade with a reservation. `Holding.owner`, `E_WRONG_ASSET` and `E_ASSET_LOCKED` are supported. The pending list filters by party and status, with per-trade detail and refresh. Buyer approval/rejection confirmations are tied to a trade ID, preserve errors and reuse keys for uncertain retries. A separate two-proposal fixture uses whole 60- and 40-bond holdings totalling the same 100 bonds. The holdings dashboard groups exact-owned holdings by asset and issuer, shows total/available/reserved amounts with BigInt arithmetic, and exposes individual owner/contract records. Balances reload after decisions; failed reads never display zero balances. Requests use nested legs, omit seller identity and keep amounts as decimal strings. It is still mock-backed; full party-ID mapping and HTTP wiring (#41) remain separate work. See `frontend/README.md` for checks and `docs/frontend-mock-api.md` for the adapter contract.
+The React dashboard defaults to FastAPI. Each tab keeps one bank token in memory and uses `/api/me` for identity. A 401 clears the session and any open forms. Bank A proposes a whole holding or withdraws a proposal. Bank B can approve or reject. Keep decimal values as strings, retry uncertain writes with the original key and show balances only after a successful read. Closed proposals appear in searchable settlement history. Failed approval attempts remain pending. `VITE_DATA_MODE=mock` enables offline examples with a bank picker and reset control. See `frontend/README.md` and `docs/frontend-api-integration.md` for checks.
 
 ## What this project is
 
@@ -79,7 +79,7 @@ Starting balances: happy path is BankA 100 BOND and BankB 500 CASH. In the F2 va
 | F2 | BankB has only 400 CASH | Nothing moves; trade stays `PENDING_APPROVAL` | `E_INSUFFICIENT_FUNDS` (422) | Works. The API refuses before submitting. The ledger rollback is shown by the Daml Script test, or through the API when the request names a `cashHoldingId` that is too small |
 | F3 | BankA withdraws before approval | Proposal archived, bonds unlocked; `WITHDRAWN` | None | Works through the seller-only API route and the Daml choice |
 | F4 | BankA tries to approve as BankB | Refused by the backend; the Daml controller check would also reject it | `E_UNAUTHORIZED` (403) | Works |
-| F5 | Approve request sent twice with the same key | Stored result returned with `replayed: true`; no second settlement | `E_DUPLICATE_REQUEST` (409) only when the key is reused for a different request | Works, but records are in memory |
+| F5 | Approve request sent twice with the same key | Stored result returned with `replayed: true`; no second settlement | `E_DUPLICATE_REQUEST` (409) only when the key is reused for a different request | Works with PostgreSQL and the explicit local memory fallback |
 | F6 | Reserved bonds used in a second proposal | Proposal refused | `E_WRONG_ASSET` (422) through the API; `E_ASSET_LOCKED` inside Daml | Works. The API refuses before submitting |
 
 Also demonstrated: **transaction privacy** (a bank that isn't party to the trade sees none of its contracts) and the **audit trail**: every state-changing request is recorded in `audit_events` when `DATABASE_URL` is set (#43). `backend/tests/test_canton_recording.py` checks the rows each case records against a real sandbox (#44 and #45), including seller withdrawal.
@@ -160,7 +160,8 @@ Errors use the body `{"status": "FAILED", "errorCode": "...", "message": "..."}`
 | `E_DUPLICATE_REQUEST` | 400 (missing or overlong key) or 409 (key reused for a different request) |
 | `E_TRADE_NOT_PENDING` | 404 (trade not found) or 409 (already closed) |
 | `E_UNAUTHORIZED` | 401 (missing/invalid bearer or conflicting dev header), 403 (wrong party) or 422 (unknown party in the body) |
-| `E_LEDGER_ERROR` | 502 |
+| `E_REQUEST_IN_PROGRESS` | 409 |
+| `E_LEDGER_ERROR` | 502 or 503 |
 
 **Amounts travel as strings** and are stored as `NUMERIC`, never floats.
 
@@ -272,7 +273,7 @@ cd frontend && npm test
 
 - **This repository is public.**
   - Never commit `.env` files, tokens, passwords or personal emails.
-  - When bearer tokens land (#50), generate them at setup time; never hard-code them.
+  - Generate bearer tokens at setup time and keep them out of source files.
   - Keep `.env`, `.venv/`, `node_modules/` and `.daml/` in `.gitignore`.
 - **Simulated assets only.** Label any external figure (prices, burn ratios, fee rates) with its source and date.
 - **Don't change the agreed stack, scenario or error codes** without the team agreeing; record the change here.
@@ -308,7 +309,7 @@ The numbers stay fixed so other files can refer to them.
 
 1. Settled: two issuers, `BondIssuer` and `CashIssuer`, as in the code.
 2. Open: whether LocalNet fee calibration happens at all, and who runs it (needs a machine with about 24 GB of RAM or more).
-3. Open: bearer tokens (recommended for the MVP) or JWT (#50).
+3. The dashboard uses opaque bearer tokens (#50).
 4. Settled: Kezmond and Tanmay own both the templates and the backend code that reads them, so they keep the two in sync.
 5. Open: how Kezmond and Tanmay divide the backend tasks between them. Settled so far: Kezmond covers Tanmay's tasks whenever Tanmay is not available.
 6. Settled: Dex has written the data spec for the research exhibit in the team's master doc (Week 1 tab). Issue #16 is still open.

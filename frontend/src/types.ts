@@ -132,7 +132,8 @@ export type ProposalResult =
   | { ok: true; trade: Trade; replayed: boolean }
   | { ok: false; error: ApiError }
 
-export type ProposalFeedback = ProposalResult & { retrySameRequest?: boolean }
+// A failed identity read says nothing about an earlier attempt with the same key.
+export type ProposalFeedback = ProposalResult & { retrySameRequest?: boolean; beforeSubmit?: boolean }
 
 export interface DashboardApi {
   load(bank: Bank, signal?: AbortSignal, tradeId?: string | null): Promise<DashboardData>

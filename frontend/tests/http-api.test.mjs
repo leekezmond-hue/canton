@@ -208,3 +208,66 @@ test('bearer 401 responses expose a credential error for the live-mode entry scr
   await assert.rejects(api.load('BankA'), /expired/)
   assert.equal(authError, 'The bearer token has expired.')
 })
+
+test('a 401 with an empty, non-JSON or malformed body always ends the bank session', async () => {
+  for (const body of [null, '<html>Sign in</html>', '{"detail":[null]}']) {
+    const messages = []
+    const api = createHttpApi({
+      token: 'session', onAuthError: message => messages.push(message),
+      fetchImpl: async () => new Response(body, { status: 401 }),
+    })
+    const result = await api.act(action)
+    assert.equal(result.error.errorCode, 'E_UNAUTHORIZED')
+    assert.equal(result.retrySameRequest, undefined)
+    assert.equal(messages.length, 1)
+    assert.match(messages[0], /sign in/i)
+    assert.doesNotMatch(messages[0], /<html>/)
+  }
+})
+
+test('a cancelled request receiving a late 401 cannot end another login', async () => {
+  const cancellation = new AbortController()
+  let authErrors = 0
+  let reply
+  const api = createHttpApi({
+    token: 'previous-session', onAuthError: () => { authErrors++ },
+    fetchImpl: () => new Promise(resolve => { reply = resolve }),
+  })
+  const loading = api.load('BankA', cancellation.signal)
+  cancellation.abort()
+  reply(json({ errorCode: 'E_UNAUTHORIZED', message: 'Token expired' }, 401))
+  await assert.rejects(loading, { name: 'AbortError' })
+  assert.equal(authErrors, 0)
+})
+
+test('a 403 denies a decision without invalidating the bearer session', async () => {
+  let signedOut = false
+  const api = createHttpApi({
+    token: 'session', onAuthError: () => { signedOut = true },
+    fetchImpl: async () => json({ errorCode: 'E_UNAUTHORIZED', message: 'Wrong party' }, 403),
+  })
+  const result = await api.act(action)
+  assert.equal(result.error.errorCode, 'E_UNAUTHORIZED')
+  assert.equal(result.retrySameRequest, undefined)
+  assert.equal(signedOut, false)
+})
+
+test('a proposal cannot be submitted after the authenticated party changes', async () => {
+  const { fetchImpl, calls } = fake({ '/api/me': identity('BankB') })
+  const api = createHttpApi({ token: 'session', fetchImpl })
+  const result = await api.propose(proposal)
+  assert.equal(result.error.errorCode, 'E_UNAUTHORIZED')
+  assert.equal(result.beforeSubmit, true)
+  assert.equal(result.retrySameRequest, undefined)
+  assert.deepEqual(calls.map(call => [call.method, call.url]), [['GET', '/api/me']])
+})
+
+test('credential expiry before a proposal preserves the authentication error and sends no write', async () => {
+  const { fetchImpl, calls } = fake({ '/api/me': () => json({ errorCode: 'E_UNAUTHORIZED', message: 'Token expired' }, 401) })
+  const messages = []
+  const api = createHttpApi({ token: 'session', fetchImpl, onAuthError: message => messages.push(message) })
+  const result = await api.propose(proposal)
+  assert.equal(result.error.errorCode, 'E_UNAUTHORIZED')
+  assert.deepEqual(messages, ['Token expired'])
+  assert.equal(calls.some(call => call.method === 'POST'), false)
+})

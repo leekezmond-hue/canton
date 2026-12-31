@@ -1,14 +1,8 @@
 # Canton frontend
 
-Issues **#41 and #42** connect the #25–28 dashboard to FastAPI by default.
-Proposals, approvals and rejections use real HTTP calls to the local Canton
-backend. Statuses and holdings refresh after decisions and every five seconds.
-The supplied `canton-main(4).zip` snapshot (22 December 2026) is the base.
-
-See [frontend-api-integration.md](../docs/frontend-api-integration.md) for the
-full setup, identity contract, failure recovery, rehearsal and verification limits.
-Apply the included `backend/main.py` change and restart FastAPI: its new
-read-only `/api/me` endpoint supplies the exact demo party mapping.
+The React dashboard uses FastAPI by default. Each tab signs in as one bank.
+The local Canton demo exchanges simulated bonds for simulated cash. For the
+setup and API contract see the [integration guide](../docs/frontend-api-integration.md).
 
 ## Run the dashboard
 
@@ -21,24 +15,36 @@ npm run dev
 ```
 
 First start and seed Canton and run FastAPI on port 8000 as described in the
-integration guide. Open <http://127.0.0.1:5173>. The dashboard starts as **Bank A**
-and reads the existing ledger state. A fresh happy-path setup has 100 bonds
-and a buyer with 500 cash. If port 5173 is occupied, run
-`npm run dev -- --port 5174` and use the URL Vite prints.
+integration guide. Open <http://127.0.0.1:5173> in two tabs. Use the token
+values printed by `scripts/setup_demo_auth.py` to sign in as Bank A (seller)
+and Bank B (buyer) separately. Keep credentials out of source files and
+screenshots. Reloading or logging out clears the tab's session.
 
-The app includes a pending trades list, bank-specific holdings, trade details, confirmation dialogs,
-settlement progress and completed-trade selection. Activity and illustrative fee
-panels are available only in offline mock mode, since their HTTP read routes
-are not implemented.
-Only the authenticated bank's holdings are shown in API mode; the bank picker is
-hidden there and cannot grant another bank's permissions. In mock mode, the
-existing bank picker remains an unrestricted fixture perspective.
+The dashboard shows only the signed-in bank's holdings. Bank A proposes or
+withdraws. Bank B approves or rejects. The dashboard reads status and balances
+after a decision and every five seconds while visible, pausing for open dialogs.
+The buyer can review a new proposal in their tab. Activity and fee estimates
+are fixture examples available only in mock mode.
+
+## Phase 4 demo checks (#54–57)
+
+| Issue | What to check |
+| --- | --- |
+| #54 Error messages | Try **Insufficient cash** as Bank B in mock mode. Approval explains how much cash is needed and why the trade stays pending. Expand the error code for details. |
+| #55 Loading states | Refresh while looking at a trade. Confirmed balances stay visible during a read. If the read fails, balances disappear until a successful retry. Submitting a decision disables repeat clicks. |
+| #56 Settlement history | In **Multiple pending proposals**, reject one as Bank B and approve the other. Search by part of a trade ID, filter by outcome and select **View**. A failed attempt stays in the pending list until the proposal closes. |
+| #57 Presentation | Check the signed-in bank, reserved bonds, action buttons and progress steps at desktop and phone widths. On a phone the pending and history rows turn into cards. |
+
+A session that receives HTTP 401 returns to sign-in and drops its open forms,
+trade selection and balances. A permission refusal (403) keeps the session open.
+If the result of a submission is unknown, use **Check status** after closing
+the dialog or **Retry same request** within it. Avoid starting a new request.
 
 ## Optional mock mode
 
 Copy `.env.example` to `.env.local`, set `VITE_DATA_MODE=mock`, and restart Vite
 for the fixture walkthroughs below. These examples do not call FastAPI. Default
-API mode never falls back to mock data and has no Reset or Withdraw button.
+API mode never falls back to mock data. Only mock mode has a bank picker and **Reset**.
 Use the integration guide's rehearsal for the real local ledger workflow.
 
 ## Try the mock workflow
@@ -49,7 +55,7 @@ Use the integration guide's rehearsal for the real local ledger workflow.
 2. Create the proposal. Its status becomes **Pending approval**, and the bonds
    are reserved. Switch to **Bank B**, approve and confirm. Bank B gets 100 bonds
    and has 0 cash. Switch to **Bank A** to see 0 bonds and 500 cash.
-3. Load **Pending approval** again. Reject with an optional reason; the reason
+3. Load **Pending approval** and switch to Bank B. Reject with an optional reason. The reason
    appears in the activity log. Bank A's bonds become available again.
 4. Load **Pending approval**, switch to Bank A and withdraw the proposal.
 5. Load **Insufficient cash**. Bank B has 400 cash and a failed attempt is shown.
@@ -68,7 +74,7 @@ Use the integration guide's rehearsal for the real local ledger workflow.
    two proposals, newest first: 40 bonds for 200 cash and 60 bonds for 300 cash.
    This separate fixture starts with two whole holdings totalling 100 bonds;
    it does not add a bond-splitting feature to the API.
-2. Click **Review** on either row. Its terms, status and activity appear below.
+2. Click **Review** or **Selected** on either row. Its terms, status and activity appear below.
    The selected row is highlighted. **Refresh** keeps this session and selection;
    **Reset** reloads the sample.
 3. Click **Approve trade**. The dialog shows the exact trade ID, parties and
@@ -114,8 +120,7 @@ portfolio value, or pools different issuers.
    | Bank B | 60 / 60 / 0 | 200 / 200 / 0 |
 
 4. **Refresh** reloads the current session without resetting it. The UTC
-   **Last refreshed** time records a successful dashboard read in the browser;
-   it is not a ledger settlement timestamp. **Reset** still resets the example.
+   **Updated** time records a successful dashboard read in the browser. **Reset** still resets the example.
 5. Load **Insufficient cash** and try approval. Bank B keeps 400 cash; Bank A
    keeps 100 reserved bonds. Rejection or withdrawal releases the reservation.
 
@@ -144,7 +149,8 @@ uncalibrated. Mock state changes do not prove Canton settlement or authorisation
 | `src/mocks/api.ts` | Async mock adapter, cancellation and duplicate-request handling |
 | `src/useDashboard.ts`, `src/lib/dashboard-controller.ts` | API/mock selection, polling, read cancellation, confirmed snapshots and uncertain request recovery |
 | `src/api/http.ts` | FastAPI adapter, exact identity mapping, response validation, timeouts and error translation |
-| `src/components/` | Holdings, trade, timeline, activity, fees and confirmation dialog |
+| `src/components/SettlementHistory.tsx` | Closed outcomes, ID search, filtering and UTC timestamps |
+| `src/components/CredentialEntry.tsx`, `src/components/Feedback.tsx` | Token sign-in, connection recovery, errors and loading |
 | `src/components/ProposalDialog.tsx` | Proposal fields, validation feedback, submission and retry state |
 | `src/components/PendingTrades.tsx`, `src/components/ActionDialog.tsx` | Pending list and confirmations tied to a specific trade |
 | `src/lib/proposal.ts`, `src/lib/errors.ts` | Proposal validation and user-facing error labels |
@@ -168,25 +174,14 @@ Run inside `frontend/`:
 
 | Command | Purpose |
 | --- | --- |
-| `npm test` | 85 checks; runs on Node 24 without installing packages |
+| `npm test` | Regression tests on Node 24, including HTTP fixtures, session handling and history. No package install required. |
 | `npm run typecheck` | Check React source and Vite config after installing dependencies |
 | `npm run lint` | Run Oxlint after installing dependencies |
 | `npm run build` | Type-check and build the app into `dist/` |
 | `npm run preview` | Serve an existing build at <http://127.0.0.1:4173> |
 
-Validation on 22 December 2026: all 85 frontend checks passed, including the
-61 previous checks and 24 HTTP/controller checks. Syntax in 21 TS/TSX files and
-58 relative imports was also checked. This is not a TypeScript type-check.
-
-Dependency installation returned npm HTTP 403. Build/type-check and lint remain
-blocked by missing `tsc`/`oxlint`; browser rendering is unverified. Python syntax
-checks passed, but missing test/database dependencies prevented the backend
-suite from running. There is no Canton runtime here. Run the full checks and
-integrated rehearsal locally; details are in the integration guide.
-
-The existing `package-lock.json` is unchanged. Generated dependencies and build
-files are ignored by git.
-Package versions carry forward task #8's Vite starter; Node 24 is required for
-the dependency-free TypeScript mock tests.
+The tests run without a Canton node. For a release, also run the build and
+lint checks and rehearse the two-bank flow against a seeded sandbox using
+the [integration guide](../docs/frontend-api-integration.md).
 
 Use a feature branch and one teammate's PR review, as described in `../AGENTS.md`.

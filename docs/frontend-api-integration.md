@@ -1,17 +1,10 @@
-# Frontend integration — issues #41 and #42
+# Frontend integration and Phase 4 dashboard
 
-The frontend now uses FastAPI by default. It reads ledger-derived statuses and
-holdings, creates proposals, and submits buyer approvals/rejections. The
-optional mock mode remains available for offline demonstrations and tests.
-This implementation starts from the supplied `canton-main(4).zip` snapshot on
-22 December 2026, including the merged #25–28 work and the team's recording,
-API-test and seed/reset changes. It does not modify ledger contracts, database
-migrations, transaction recording, dependency versions or lockfiles.
+FastAPI is the default data source. Each tab uses one bank's bearer token.
+The dashboard reads that bank's holdings, pending proposals and closed trades.
+The offline demos use the same screens with simulated responses.
 
 ## Run the integrated demo
-
-Apply the frontend changes **and `backend/main.py`**, then restart FastAPI.
-The small new `GET /api/me` route is required; the old backend alone returns 404.
 
 Use the existing setup in [backend/README.md](../backend/README.md), with Node 24
 for the frontend and the project's Daml SDK/OpenJDK requirements for Canton.
@@ -43,7 +36,7 @@ npm ci
 npm run dev
 ```
 
-Open http://127.0.0.1:5173. The label should say **FastAPI · Local Canton**.
+Open http://127.0.0.1:5173. Look for **Local Canton**.
 When the dashboard asks for a bearer token, paste the value of `BankA_TOKEN` or
 `BankB_TOKEN` to act as that bank. The tokens expire after 24 hours; run
 `python3 scripts/setup_demo_auth.py --force` to replace them.
@@ -126,7 +119,8 @@ identifiers or malformed data produce an error instead of partial balances.
 | Read current owned balances | `GET /api/holdings`, after the trade read |
 | Create proposal | `POST /api/trades`, nested `bondLeg`/`cashLeg`, whole `bondHoldingId`, stable client `tradeId` |
 | Approve | `POST /api/trades/{id}/approve`, `{ "cashHoldingId": null }` |
-| Reject | `POST /api/trades/{id}/reject`, `{ "reason": "..." }` or `null` |
+| Reject | `POST /api/trades/{id}/reject`, `{ "reason": "..." }` or `{ "reason": null }` |
+| Withdraw | `POST /api/trades/{id}/withdraw`, `{}` |
 
 Every live API request sends `Authorization: Bearer <token>`. Every POST sends
 `Idempotency-Key`. Mock mode sends no credentials and does not call FastAPI.
@@ -139,6 +133,10 @@ authorisation, asset rules and atomic settlement.
 - A successful read publishes one dashboard view. Polling runs every five
   seconds while the page is visible, pauses while a dialog is open, and skips
   overlapping reads and active writes. Returning to the tab requests a refresh.
+  If the first read fails, choose **Retry connection** or **Use another token**.
+- A 401 ends the session and clears balances, dialogs and selected trades. A 403
+  keeps the current session. Refreshing an open tab by reloading the page clears
+  the token. Use **Refresh** in the dashboard to retain it.
 - After a confirmed POST or known refusal, read the trade and holdings again.
   `SETTLED`, `REJECTED` and `WITHDRAWN` are backend statuses. `FAILED` describes
   an attempt; it is never invented as a trade status. F2 stays pending.
@@ -164,19 +162,24 @@ authorisation, asset rules and atomic settlement.
   backend code use the UI's generic `E_LEDGER_ERROR` fallback; this does not add
   new backend error codes.
 - Changing bank or unmounting cancels reads. Late responses cannot overwrite the
-  current bank. Request timeout is 15 seconds. Last refreshed is the browser's
+  current bank. Request timeout is 15 seconds. **Updated** is the browser's
   successful-read time; settlement time is the backend's `settledAt`.
 
-Pending trades remain in the review table. **View trade** also selects completed
-or rejected records after refresh/reload. API mode exposes seller withdrawal
-through the same confirmation dialog as mock mode. The mock audit/fee panels are hidden because their read
-endpoints are not implemented, even though backend recording already exists.
+## Reviewing trades
+
+Use **Review** in **Pending trades** to inspect a proposal and act on it.
+**Settlement history** lists settled, rejected and withdrawn proposals by
+creation time, newest first. Search by partial trade ID and filter by outcome.
+**View** opens the chosen trade's details and progress. It cannot submit another
+decision. Only settled trades have a settlement timestamp. All times are UTC.
+A failed approval leaves the proposal pending. Activity and fee examples are
+limited to mock mode because the backend has no read routes for these panels.
 
 ## Rehearsal
 
 1. On the happy-path setup, view Bank A: 100 available bonds. Create a 500-cash
    proposal. The bonds become reserved; the trade is pending.
-2. In another tab, select Bank B. The pending trade appears on refresh/poll.
+2. In another tab, sign in with Bank B’s token. The pending trade appears on refresh/poll.
    Approve it: status becomes Settled; Bank B has 100 bonds and no cash holding.
    Bank A's tab refreshes to 500 cash and no bond holding. The real ledger may
    omit spent holdings entirely; the UI does not manufacture zero contracts.
@@ -185,26 +188,17 @@ endpoints are not implemented, even though backend recording already exists.
 4. On a freshly restarted test sandbox, use the team's `reset_demo.sh f2`
    workflow. Propose 100 bonds for 500 cash, then approve as Bank B with only
    400 cash. Expect `E_INSUFFICIENT_FUNDS`, pending status and unchanged holdings.
-5. Stop FastAPI temporarily. Refresh must show an error without sample values.
-   Restart it and refresh. Do not use backend restarts as a retry mechanism:
-   the existing server's idempotency cache is process-local until #51.
-6. Run desktop/mobile and keyboard checks on the bank selector, proposal and
-   decision dialogs, holdings table, completed-trade selector and error recovery.
+5. As Bank A, withdraw a pending trade. Confirm the bonds become available and
+   the trade moves from **Pending trades** to **Settlement history**. Check the
+   status filter, search by ID, and reopen a closed trade.
+6. Stop the local FastAPI demo server temporarily. **Refresh** should show a
+   recoverable error and hide balances. Restart the server and retry the read.
+7. Test a session expiry during a proposal or decision on a test setup. Sign
+   back in with the other bank's token. The old form and balances must be gone.
+8. Check the sign-in screen, forms, confirmations and history at desktop and
+   phone widths. Check that keyboard focus moves to errors and selected trades.
 
-## Verification in the preparation environment
-
-- `npm test`: 85 passing checks, including HTTP request/response tests, one
-  real loopback HTTP transport test, and controller tests for state transitions,
-  unknown outcomes, stale reads, cancellation, F2 and refresh recovery.
-- Syntax parsing: 21 TS/TSX files and 58 relative imports checked. This is not
-  TypeScript type-checking. Modified Python modules compile successfully.
-- Four additional backend tests cover `/api/me` identity, access restrictions,
-  incomplete mappings and refreshed setup IDs. Execution is pending here.
-- `npm ci` failed with npm registry HTTP 403. Build/type-check and lint stop at
-  missing `tsc`/`oxlint`; browser rendering has not been tested.
-- `pytest` and psycopg dependencies could not be installed; the backend suite
-  could not run. Daml/Canton and Docker are unavailable here, so an actual
-  React → FastAPI → Canton run remains to be verified locally.
+## Verification
 
 Run `npm test`, `npm run build`, `npm run lint`, and
 `backend/.venv/bin/pytest -q backend/tests/test_api.py` after installing dependencies.

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { formatAmount } from '../lib/amounts.ts'
 import { createDecisionRequest } from '../lib/decision.ts'
-import { errorLabels } from '../lib/errors.ts'
+import { Loading, TradeError } from './Feedback.tsx'
 import { canAct } from '../lib/trades.ts'
 import type { ActionFeedback, Bank, DecisionRequest, Trade, TradeAction } from '../types.ts'
 import { bankName } from './Dashboard.tsx'
@@ -11,11 +11,12 @@ const labels: Record<TradeAction, string> = {
   approve: 'Approve trade', reject: 'Reject trade', withdraw: 'Withdraw proposal',
 }
 
-export function ActionDialog({ action, trade, bank, busy, mock = true, onConfirm, onClose }: {
+export function ActionDialog({ action, trade, bank, busy, needsRefresh, mock = true, onConfirm, onClose }: {
   action: TradeAction
   trade: Trade
   bank: Bank
   busy: boolean
+  needsRefresh: boolean
   mock?: boolean
   onConfirm: (command: DecisionRequest) => Promise<ActionFeedback | null>
   onClose: () => void
@@ -27,7 +28,7 @@ export function ActionDialog({ action, trade, bank, busy, mock = true, onConfirm
   const [request] = useState(() => createDecisionRequest(trade.tradeId, action))
   const [reason, setReason] = useState('')
   const [failure, setFailure] = useState<Extract<ActionFeedback, { ok: false }> | null>(null)
-  const permitted = canAct(trade, bank, action)
+  const permitted = canAct(trade, bank, action) && failure?.error.errorCode !== 'E_TRADE_NOT_PENDING'
 
   useEffect(() => {
     const element = dialog.current
@@ -42,7 +43,7 @@ export function ActionDialog({ action, trade, bank, busy, mock = true, onConfirm
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (busy || submitting.current || !permitted) return
+    if (busy || submitting.current || needsRefresh || !permitted) return
     submitting.current = true
     try {
       const result = await onConfirm(request.get(reason))
@@ -50,7 +51,7 @@ export function ActionDialog({ action, trade, bank, busy, mock = true, onConfirm
       request.finish(result)
       if (result.ok) {
         onClose()
-        requestAnimationFrame(() => document.getElementById('trade-status')?.focus())
+        requestAnimationFrame(() => (document.getElementById('trade-status') ?? document.getElementById('read-error'))?.focus())
       } else {
         setFailure(result)
         requestAnimationFrame(() => errorPanel.current?.focus())
@@ -80,16 +81,16 @@ export function ActionDialog({ action, trade, bank, busy, mock = true, onConfirm
           <label className="reason-label" htmlFor="rejection-reason">Reason (optional)</label>
           <textarea id="rejection-reason" value={reason} onChange={event => setReason(event.target.value)} maxLength={160} disabled={busy || failure?.retrySameRequest} placeholder="e.g. Trade terms not accepted" />
         </>}
-        {!permitted && <div className="error" role="alert">This action is unavailable for the selected bank or this trade is already closed.</div>}
-        {failure && <div ref={errorPanel} className="error" role="alert" tabIndex={-1}>
-          <strong>{failure.retrySameRequest ? 'Outcome not confirmed' : errorLabels[failure.error.errorCode]}</strong>
-          <p>{failure.error.message}</p><span className="error-code mono">{failure.error.errorCode}</span>
+        {!permitted && !failure && <div className="error" role="alert">This action is unavailable for the selected bank or this trade is already closed.</div>}
+        {failure && <div ref={errorPanel} tabIndex={-1}>
+          <TradeError error={failure.error} uncertain={failure.retrySameRequest} cashAmount={trade.cashLeg.amount} />
         </div>}
+        {needsRefresh && <p role="alert">Close this dialog and refresh the dashboard before trying again.</p>}
         <p className="dialog-disclaimer">{mock ? 'Mock data only. No ledger transaction will be sent.' : 'Simulated assets only. This submits a request to your local Canton backend.'}</p>
         <div className="dialog-actions">
           <button ref={cancel} type="button" className="btn" onClick={close} disabled={busy}>{failure ? 'Close' : 'Cancel'}</button>
-          <button type="submit" className={`btn ${action === 'approve' ? 'primary' : 'danger'}`} disabled={busy || !permitted}>
-            {busy ? 'Processing…' : failure?.retrySameRequest ? 'Retry same request' : labels[action]}
+          <button type="submit" className={`btn ${action === 'approve' ? 'primary' : 'danger'}`} disabled={busy || needsRefresh || !permitted}>
+            {busy ? <Loading label={action === 'approve' ? 'Approving…' : action === 'reject' ? 'Rejecting…' : 'Withdrawing…'} /> : failure?.retrySameRequest ? 'Retry same request' : labels[action]}
           </button>
         </div>
       </form>
