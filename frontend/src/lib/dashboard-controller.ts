@@ -3,6 +3,7 @@ import type { ActionCommand, ActionFeedback, ApiError, Bank, DashboardApi, Dashb
 
 export interface DashboardSnapshot {
   bank: Bank
+  hasLoaded: boolean
   data: DashboardData | null
   loading: boolean
   refreshing: boolean
@@ -11,6 +12,7 @@ export interface DashboardSnapshot {
   updatedAt: string | null
   loadError: string | null
   notice: string | null
+  retryError: ApiError | null
 }
 type Write = { kind: 'action'; command: ActionCommand } | { kind: 'proposal'; command: ProposalCommand }
 const message = (error: unknown) => error instanceof Error ? error.message : 'The dashboard could not be loaded.'
@@ -18,7 +20,7 @@ const failed = (text: string): ActionFeedback => ({ ok: false, error: { status: 
 
 /** Coordinates reads and writes independently of React, so stale reads and retries are testable. */
 export function createDashboardController(api: DashboardApi, initialBank: Bank = 'BankA', now = () => new Date().toISOString()) {
-  let state: DashboardSnapshot = { bank: initialBank, data: null, loading: true, refreshing: false, busy: false, pendingRequest: false, updatedAt: null, loadError: null, notice: null }
+  let state: DashboardSnapshot = { bank: initialBank, hasLoaded: false, data: null, loading: true, refreshing: false, busy: false, pendingRequest: false, updatedAt: null, loadError: null, notice: null, retryError: null }
   const listeners = new Set<() => void>()
   let selectedId: string | undefined
   let read: AbortController | null = null
@@ -43,16 +45,19 @@ export function createDashboardController(api: DashboardApi, initialBank: Bank =
         publish({ pendingRequest: false, notice: `${found.tradeId}: ${found.status.toLowerCase().replaceAll('_', ' ')} confirmed by refresh.` })
       }
     }
-    publish({ bank: data.bank, data: { ...data, lastError: rememberedError }, updatedAt: now(), loadError: null, loading: false, refreshing: false })
+    publish({ bank: data.bank, hasLoaded: true, data: { ...data, lastError: rememberedError }, updatedAt: now(), loadError: null, loading: false, refreshing: false })
   }
 
   async function refresh(background = false) {
-    if (!active || state.busy || (background && (read || state.loading))) return
+    if (!active || state.busy || (background && (read || state.loading || !state.hasLoaded))) return
     abandonRead()
     const controller = new AbortController()
     read = controller
     const bank = state.bank
-    publish(background && state.data ? { refreshing: true } : { loading: true, refreshing: false, data: null, updatedAt: null, loadError: null })
+    // Keep the confirmed view mounted during refresh, including history filters.
+    // A failed read still removes the entire snapshot, including old balances.
+    if (state.data || (background && state.loadError)) publish({ refreshing: true })
+    else publish({ loading: true, refreshing: false, data: null, updatedAt: null, loadError: null })
     try {
       const result = await api.load(bank, controller.signal, selectedId)
       if (active && read === controller && !controller.signal.aborted) publishData(result)
@@ -67,7 +72,7 @@ export function createDashboardController(api: DashboardApi, initialBank: Bank =
     abandonRead()
     const controller = new AbortController()
     write = controller
-    publish({ busy: true, refreshing: false, loadError: state.data ? null : state.loadError, notice: null })
+    publish({ busy: true, refreshing: false, loadError: state.data ? null : state.loadError, notice: null, retryError: null })
     try {
       let outcome: T
       try { outcome = await execute(controller.signal) }
@@ -103,7 +108,7 @@ export function createDashboardController(api: DashboardApi, initialBank: Bank =
         publishData(result)
       } catch (error) {
         if (!controller.signal.aborted) publish({ data: null, updatedAt: null, loading: false, refreshing: false,
-          loadError: `${outcome.ok ? 'The request was confirmed, but the dashboard could not be refreshed.' : 'The request was refused; current balances could not be refreshed.'} ${message(error)} Use Refresh; it will not repeat the write.` })
+          loadError: `${outcome.ok ? 'The request was confirmed, but the dashboard could not be refreshed.' : 'The request was refused and current balances could not be refreshed.'} ${message(error)} Refreshing will not repeat the request.` })
       }
       return outcome
     } finally {
@@ -131,7 +136,12 @@ export function createDashboardController(api: DashboardApi, initialBank: Bank =
     const intent: Write = { kind: 'proposal', command }
     const retry = pending && JSON.stringify(pending) === JSON.stringify(intent)
     if (!retry && (state.loading || state.refreshing || state.loadError || !state.data || pending)) return null
-    return runWrite(intent, signal => api.propose(command, signal))
+    return runWrite(intent, async signal => {
+      const result = await api.propose(command, signal)
+      // Losing connectivity before a retry reaches POST cannot resolve the original write.
+      if (retry && !result.ok && result.beforeSubmit) return { ...result, retrySameRequest: true }
+      return result
+    })
   }
 
   return {
@@ -147,27 +157,32 @@ export function createDashboardController(api: DashboardApi, initialBank: Bank =
       pending = null
       selectedId = undefined
       lastError = null
-      publish({ data: null, loading: false, refreshing: false, busy: false, pendingRequest: false,
-        updatedAt: null, loadError: null, notice: null })
+      publish({ hasLoaded: false, data: null, loading: false, refreshing: false, busy: false, pendingRequest: false,
+        updatedAt: null, loadError: null, notice: null, retryError: null })
     },
     refresh,
     selectBank(bank: Bank) {
       if (state.busy || pending || bank === state.bank) return
       abandonRead()
       lastError = null
-      publish({ bank, data: null, updatedAt: null, loading: true, refreshing: false, loadError: null, notice: null })
+      publish({ bank, data: null, updatedAt: null, loading: true, refreshing: false, loadError: null, notice: null, retryError: null })
       void refresh()
     },
     selectTrade(id: string) {
       if (state.busy || state.loading || state.refreshing || state.loadError || pending || !(state.data?.trades ?? state.data?.pendingTrades)?.some(trade => trade.tradeId === id)) return
+      if (id !== selectedId) lastError = null
       selectedId = id
-      lastError = null
+      publish({ notice: null, retryError: null })
       return refresh()
     },
     act, propose,
-    retryPending() {
-      if (!pending) return Promise.resolve(null)
-      return pending.kind === 'action' ? act(pending.command) : propose(pending.command.request, pending.command.requestId)
+    async retryPending() {
+      if (!pending) return null
+      const result = await (pending.kind === 'action' ? act(pending.command) : propose(pending.command.request, pending.command.requestId))
+      // This retry was initiated from the banner, after the original dialog closed.
+      if (active && result && !result.ok && !result.retrySameRequest && !state.data?.lastError) publish({ retryError: result.error })
+      return result
     },
+    dismissRetryError() { publish({ retryError: null }) },
   }
 }

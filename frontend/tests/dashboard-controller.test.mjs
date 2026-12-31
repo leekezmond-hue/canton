@@ -246,3 +246,131 @@ test('logout clears an uncertain pending action and ignores its late response', 
   assert.equal(controller.getSnapshot().pendingRequest, false)
   assert.equal(controller.getSnapshot().busy, false)
 })
+
+test('a failed first load waits for retry before showing the authenticated bank', async t => {
+  const read = defer()
+  let attempts = 0
+  const controller = createDashboardController({
+    load: async () => {
+      attempts++
+      if (attempts === 1) throw new Error('Server unavailable')
+      return read.promise
+    },
+  })
+  t.after(() => controller.stop())
+  await controller.start()
+  assert.equal(controller.getSnapshot().hasLoaded, false)
+  assert.equal(controller.getSnapshot().data, null)
+  assert.match(controller.getSnapshot().loadError, /unavailable/)
+  await controller.refresh(true)
+  assert.equal(attempts, 1, 'no automatic login attempts')
+  const retry = controller.refresh()
+  assert.equal(controller.getSnapshot().loading, true)
+  assert.equal(controller.getSnapshot().loadError, null)
+  read.resolve(await apiFor().load('BankB'))
+  await retry
+  const state = controller.getSnapshot()
+  assert.equal(state.hasLoaded, true)
+  assert.equal(state.loading, false)
+  assert.equal(state.bank, 'BankB')
+  assert.equal(state.data.holdings.every(item => item.owner === 'BankB'), true)
+  controller.logout()
+  assert.equal(controller.getSnapshot().hasLoaded, false)
+})
+
+test('manual refresh keeps the confirmed view only until the result is known', async t => {
+  const api = apiFor('pending')
+  const second = defer()
+  let reads = 0
+  const controller = createDashboardController({
+    ...api,
+    load: (...args) => ++reads === 2 ? second.promise : api.load(...args),
+  }, 'BankB')
+  t.after(() => controller.stop())
+  await controller.start()
+  const before = controller.getSnapshot()
+  const refreshing = controller.refresh()
+  assert.equal(controller.getSnapshot().refreshing, true)
+  assert.equal(controller.getSnapshot().loading, false)
+  assert.equal(controller.getSnapshot().data, before.data)
+  assert.equal(controller.getSnapshot().updatedAt, before.updatedAt)
+  assert.equal(await controller.act({ tradeId: before.data.trade.tradeId, action: 'approve', requestId: 'busy' }), null)
+  await controller.refresh(true)
+  assert.equal(reads, 2, 'poll cannot replace an active refresh')
+  second.reject(new Error('Offline'))
+  await refreshing
+  const failed = controller.getSnapshot()
+  assert.equal(failed.refreshing, false)
+  assert.equal(failed.hasLoaded, true)
+  assert.match(failed.loadError, /Offline/)
+  assert.equal(failed.data, null)
+  assert.equal(failed.updatedAt, null)
+  await controller.refresh()
+  assert.deepEqual(controller.getSnapshot().data.holdings, before.data.holdings)
+  assert.equal(controller.getSnapshot().data.trade.status, 'PENDING_APPROVAL')
+})
+
+test('viewing a different closed trade clears the previous confirmation and allows no further decision', async t => {
+  const api = apiFor('multiple')
+  const controller = createDashboardController(api, 'BankB')
+  t.after(() => controller.stop())
+  await controller.start()
+  const [first, second] = controller.getSnapshot().data.pendingTrades
+  await controller.selectTrade(first.tradeId)
+  await controller.act({ tradeId: first.tradeId, action: 'reject', requestId: 'reject-first' })
+  await controller.selectTrade(second.tradeId)
+  await controller.act({ tradeId: second.tradeId, action: 'approve', requestId: 'approve-second' })
+  assert.match(controller.getSnapshot().notice, /settled/)
+  await controller.selectTrade(first.tradeId)
+  assert.equal(controller.getSnapshot().data.trade.status, 'REJECTED')
+  assert.equal(controller.getSnapshot().notice, null)
+  const blocked = await controller.act({ tradeId: first.tradeId, action: 'approve', requestId: 'closed' })
+  assert.equal(blocked.error.errorCode, 'E_TRADE_NOT_PENDING')
+})
+
+test('a failed identity check during an uncertain retry preserves the original proposal and key', async t => {
+  const backing = apiFor()
+  const commands = []
+  const controller = createDashboardController({
+    ...backing,
+    async propose(command, signal) {
+      commands.push(structuredClone(command))
+      if (commands.length === 1) return uncertain
+      if (commands.length === 2) return { ok: false, beforeSubmit: true, error: uncertain.error }
+      return backing.propose(command, signal)
+    },
+  })
+  t.after(() => controller.stop())
+  await controller.start()
+  await controller.propose(proposal, 'stable')
+  const retry = await controller.retryPending()
+  assert.equal(retry.retrySameRequest, true)
+  assert.equal(controller.getSnapshot().pendingRequest, true)
+  assert.equal(await controller.propose(proposal, 'different'), null)
+  await controller.retryPending()
+  assert.deepEqual(commands, [commands[0], commands[0], commands[0]])
+  assert.equal(controller.getSnapshot().pendingRequest, false)
+  assert.equal(controller.getSnapshot().data.trade.tradeId, 'trade-stable')
+})
+
+test('a refused retry from the dashboard is visible after the proposal form closes', async t => {
+  let first = true
+  const refusal = { ok: false, error: { status: 'FAILED', errorCode: 'E_WRONG_ASSET', message: 'No matching holding' } }
+  const controller = createDashboardController({
+    ...apiFor(),
+    async propose() {
+      if (!first) return refusal
+      first = false
+      return uncertain
+    },
+  })
+  t.after(() => controller.stop())
+  await controller.start()
+  await controller.propose(proposal, 'lost')
+  await controller.retryPending()
+  assert.deepEqual(controller.getSnapshot().retryError, refusal.error)
+  assert.equal(controller.getSnapshot().pendingRequest, false)
+  assert.equal(controller.getSnapshot().notice, null)
+  controller.dismissRetryError()
+  assert.equal(controller.getSnapshot().retryError, null)
+})
